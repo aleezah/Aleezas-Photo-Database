@@ -1,0 +1,62 @@
+<%
+const breadcrumbs = [
+  { label: 'People', url: '/people' },
+  { label: title, url: '' },
+];
+%>
+<%- include('partials/header', { title, page, breadcrumbs, favs: false }) %>
+
+<div class="page-header">
+  <h1><%= title %></h1>
+  <p class="subtitle"><%= persons.length %> people</p>
+</div>
+
+<% if (!persons.length) { %>
+<div class="people-empty">
+  <div class="people-empty-icon">&#128100;</div>
+  <h2>Nothing here</h2>
+  <p><%= emptyText %></p>
+</div>
+<% } else { %>
+<div class="people-grid" id="people-grid">
+  <% for (const p of persons) { %>
+  <div class="person-card-wrap" data-id="<%= p.id %>">
+    <a class="person-card" href="/person/<%= p.id %>">
+      <div class="person-face">
+        <img src="/immich-person-thumb/<%= p.cover_face_id %>" alt="" loading="lazy">
+      </div>
+      <div class="person-info">
+        <div class="person-name"><%= p.name || 'Unknown' %></div>
+      </div>
+    </a>
+    <div class="person-actions">
+      <button class="person-action-btn" onclick="undoFlag('<%= p.id %>', this)" title="<%= mode === 'removed' ? 'Restore to People page' : 'Undo hijabi mark' %>">
+        <%- mode === 'removed' ? '&#128065; Restore' : '&#8634; Undo' %>
+      </button>
+    </div>
+  </div>
+  <% } %>
+</div>
+<% } %>
+
+<script>
+const MODE = '<%= mode %>';
+
+async function undoFlag(id, btn) {
+  const url  = MODE === 'removed' ? `/api/person/${id}/unhide-person` : `/api/person/${id}/hijabi`;
+  const opts = MODE === 'removed'
+    ? { method: 'POST' }
+    : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hijabi: false }) };
+  btn.disabled = true;
+  const r = await fetch(url, opts);
+  if (r.ok) {
+    btn.closest('.person-card-wrap').remove();
+    const count = document.querySelectorAll('.person-card-wrap').length;
+    document.querySelector('.subtitle').textContent = count + ' people';
+  } else {
+    btn.disabled = false;
+  }
+}
+</script>
+
+<%- include('partials/footer') %>

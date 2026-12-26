@@ -3,6 +3,10 @@
 <div class="page-header">
   <h1>People</h1>
   <p class="subtitle"><%= personTotal %> people identified</p>
+  <div style="display:flex;gap:8px">
+    <a class="btn-select-mode" href="/people/removed">Removed</a>
+    <a class="btn-select-mode" href="/people/hijabi">Marked Hijabi</a>
+  </div>
 </div>
 
 <% if (!persons.length) { %>
@@ -17,12 +21,22 @@
   <input class="people-search-input" type="text" id="people-search"
          placeholder="Search by name…" oninput="filterPeople(this.value)">
   <span class="people-count" id="people-count"><%= personTotal %> people</span>
+  <button class="btn-select-mode" id="people-select-toggle" onclick="togglePeopleSelectMode()">Select</button>
+</div>
+
+<div class="bulk-bar" id="people-select-bar" style="display:none">
+  <span class="bulk-count" id="people-select-count">0 selected</span>
+  <button class="bulk-btn" id="together-search-btn" onclick="searchTogether()" disabled>Search together</button>
+  <button class="bulk-btn bulk-btn--delete" id="people-remove-btn" onclick="bulkRemovePeople()" disabled>&#10005; Remove from People</button>
+  <button class="bulk-btn bulk-btn--cancel" onclick="togglePeopleSelectMode()">Cancel</button>
 </div>
 
 <div class="people-grid" id="people-grid">
   <% for (const p of persons) { %>
   <div class="person-card-wrap" data-name="<%= (p.name || '').toLowerCase() %>" data-id="<%= p.id %>">
-    <a class="person-card <%= p.all_hidden ? 'person-card--hidden' : '' %>" href="/person/<%= p.id %>">
+    <a class="person-card <%= p.all_hidden ? 'person-card--hidden' : '' %>" href="/person/<%= p.id %>"
+       onclick="return handlePersonCardClick(event, this)">
+      <div class="person-select-check">&#10003;</div>
       <div class="person-face">
         <% if (p.cover_face_id) { %>
         <img src="/immich-person-thumb/<%= p.cover_face_id %>" alt="" loading="lazy">
@@ -61,6 +75,56 @@ const ALL_PERSONS = [
   <% if (p.name) { %>{ id: '<%= p.id %>', name: '<%= (p.name||'').replace(/'/g, "\\'") %>' },<% } %>
   <% } %>
 ];
+
+let peopleSelectMode = false;
+const peopleSelected = new Set();
+
+function togglePeopleSelectMode() {
+  peopleSelectMode = !peopleSelectMode;
+  peopleSelected.clear();
+  document.getElementById('people-grid').classList.toggle('select-mode', peopleSelectMode);
+  document.getElementById('people-select-bar').style.display = peopleSelectMode ? 'flex' : 'none';
+  document.getElementById('people-select-toggle').textContent = peopleSelectMode ? 'Cancel' : 'Select';
+  document.getElementById('people-select-toggle').classList.toggle('btn-select-mode--active', peopleSelectMode);
+  document.querySelectorAll('.person-card-wrap.selected').forEach(el => el.classList.remove('selected'));
+  updatePeopleSelectCount();
+}
+
+function handlePersonCardClick(e, a) {
+  if (!peopleSelectMode) return true;
+  e.preventDefault();
+  const wrap = a.closest('.person-card-wrap');
+  const id = wrap.dataset.id;
+  if (peopleSelected.has(id)) { peopleSelected.delete(id); wrap.classList.remove('selected'); }
+  else { peopleSelected.add(id); wrap.classList.add('selected'); }
+  updatePeopleSelectCount();
+  return false;
+}
+
+function updatePeopleSelectCount() {
+  document.getElementById('people-select-count').textContent = peopleSelected.size + ' selected';
+  document.getElementById('together-search-btn').disabled = peopleSelected.size < 2;
+  document.getElementById('people-remove-btn').disabled = peopleSelected.size < 1;
+}
+
+function searchTogether() {
+  if (peopleSelected.size < 2) return;
+  location.href = '/people/together?ids=' + [...peopleSelected].map(encodeURIComponent).join(',');
+}
+
+async function bulkRemovePeople() {
+  if (!peopleSelected.size) return;
+  if (!confirm(`Remove ${peopleSelected.size} selected people from the People page?\n\nTheir photos will stay visible. You can restore them from the "Removed" page.`)) return;
+  const removeBtn = document.getElementById('people-remove-btn');
+  removeBtn.disabled = true;
+  await Promise.all([...peopleSelected].map(id =>
+    fetch(`/api/person/${id}/remove-only`, { method: 'POST' })
+  ));
+  document.querySelectorAll('.person-card-wrap.selected').forEach(el => el.remove());
+  peopleSelected.clear();
+  document.getElementById('people-count').textContent = document.querySelectorAll('.person-card-wrap').length + ' people';
+  updatePeopleSelectCount();
+}
 
 function filterPeople(q) {
   const lower = q.toLowerCase().trim();

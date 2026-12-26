@@ -5,11 +5,12 @@ const filmCams   = cameras.filter(c => c.name.startsWith('35mm prints / '));
 const digitalCams = cameras.filter(c => c.name.startsWith('Digital / '));
 const otherCams  = cameras.filter(c => !c.name.startsWith('35mm prints / ') && !c.name.startsWith('Digital / '));
 
-const tabCams = tab === '35mm' ? filmCams : tab === 'digital' ? digitalCams : allCams;
+const tabCams = tab === '35mm' ? filmCams : tab === 'digital' ? digitalCams : tab === 'other' ? otherCams : allCams;
 
 function displayName(name, currentTab) {
   if (currentTab === '35mm')    return name.replace(/^35mm prints \/ /, '');
   if (currentTab === 'digital') return name.replace(/^Digital \/ /, '');
+  if (currentTab === 'other')   return name.replace(/^[^/]+ \/ /, '');
   return name;
 }
 %>

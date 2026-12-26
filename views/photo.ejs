@@ -11,16 +11,19 @@ const breadcrumbs = [
 
 <div class="photo-page">
 
+  <%
+  const navSuffix = navCtx ? '?' + navCtx.replace(/^&/, '') : '';
+  %>
   <div class="photo-nav">
     <div class="photo-nav-left">
       <% if (prevId) { %>
-      <a class="nav-arrow" href="/photo/<%= prevId %>">← prev</a>
+      <a class="nav-arrow" href="/photo/<%= prevId %><%- navSuffix %>">← prev</a>
       <% } %>
     </div>
     <span class="photo-pos"><%= photoNum %> / <%= total %></span>
     <div class="photo-nav-right">
       <% if (nextId) { %>
-      <a class="nav-arrow" href="/photo/<%= nextId %>">next →</a>
+      <a class="nav-arrow" href="/photo/<%= nextId %><%- navSuffix %>">next →</a>
       <% } %>
     </div>
   </div>
@@ -121,6 +124,7 @@ const breadcrumbs = [
         <button class="btn-folder" style="flex:1" onclick="rotatePhoto(-90)">&#8634; Rotate left</button>
         <button class="btn-folder" style="flex:1" onclick="rotatePhoto(90)">&#8635; Rotate right</button>
       </div>
+      <button class="btn-folder" onclick="openCropTool()">&#9986; Crop</button>
       <% } %>
       <% if (isVideo && !photo.filename.toLowerCase().endsWith('.mp4')) { %>
       <button class="btn-folder" id="convert-btn" onclick="convertToMp4()">&#9654; Convert to MP4</button>
@@ -171,10 +175,41 @@ const breadcrumbs = [
     </div>
 
     <div class="sidebar-section">
+      <% if (searchBackUrl) { %>
+      <a class="btn-ghost" href="<%= searchBackUrl %>">← Back to search results</a>
+      <% } %>
+      <% if (personBackUrl) { %>
+      <a class="btn-ghost" href="<%= personBackUrl %>">← Back to person's photos</a>
+      <% } %>
       <a class="btn-ghost" href="/roll/<%= photo.roll_id %>">← Back to roll</a>
     </div>
 
   </div>
+
+  <% if (!isVideo) { %>
+  <div class="crop-modal" id="crop-modal" style="display:none">
+    <div class="crop-modal-inner">
+      <div class="crop-stage" id="crop-stage">
+        <img id="crop-img" src="/full/<%= photo.id %>" alt="">
+        <div class="crop-box" id="crop-box">
+          <div class="crop-handle crop-handle--nw" data-dir="nw"></div>
+          <div class="crop-handle crop-handle--ne" data-dir="ne"></div>
+          <div class="crop-handle crop-handle--sw" data-dir="sw"></div>
+          <div class="crop-handle crop-handle--se" data-dir="se"></div>
+        </div>
+      </div>
+      <div class="crop-modal-footer">
+        <span class="crop-dims" id="crop-dims"></span>
+        <div class="crop-modal-actions">
+          <button class="btn-ghost" onclick="closeCropTool()">Cancel</button>
+          <button class="btn-secondary" id="crop-save-dup" onclick="saveCrop('duplicate')">Save as duplicate</button>
+          <button class="btn-primary" id="crop-save-over" onclick="saveCrop('overwrite')">Overwrite original</button>
+        </div>
+        <span class="save-status" id="crop-status"></span>
+      </div>
+    </div>
+  </div>
+  <% } %>
 </div>
 
 <script>
@@ -351,6 +386,121 @@ async function rotatePhoto(degrees) {
   else alert('Rotation failed: ' + (d.error || 'unknown error'));
 }
 
+// ── Crop tool ──────────────────────────────────────────────────────────────────
+let crop = { x: 10, y: 10, w: 80, h: 80 }; // percentages relative to the rendered image
+let cropDrag = null;
+const cropModal = document.getElementById('crop-modal');
+
+if (cropModal) {
+  const cropImg   = document.getElementById('crop-img');
+  const cropStage = document.getElementById('crop-stage');
+  const cropBox   = document.getElementById('crop-box');
+
+  function clampCrop() {
+    crop.w = Math.max(5, Math.min(100, crop.w));
+    crop.h = Math.max(5, Math.min(100, crop.h));
+    crop.x = Math.max(0, Math.min(100 - crop.w, crop.x));
+    crop.y = Math.max(0, Math.min(100 - crop.h, crop.y));
+  }
+
+  function applyCropBox() {
+    cropBox.style.left   = crop.x + '%';
+    cropBox.style.top    = crop.y + '%';
+    cropBox.style.width  = crop.w + '%';
+    cropBox.style.height = crop.h + '%';
+    const pxW = Math.round(crop.w / 100 * cropImg.naturalWidth);
+    const pxH = Math.round(crop.h / 100 * cropImg.naturalHeight);
+    document.getElementById('crop-dims').textContent = `${pxW} × ${pxH}px`;
+  }
+
+  function onCropPointerDown(e) {
+    cropDrag = {
+      dir: e.currentTarget.dataset.dir || 'move',
+      startX: e.clientX,
+      startY: e.clientY,
+      start: { ...crop },
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    e.stopPropagation();
+    e.preventDefault();
+  }
+
+  function onCropPointerMove(e) {
+    if (!cropDrag) return;
+    const rect = cropStage.getBoundingClientRect();
+    const dx = (e.clientX - cropDrag.startX) / rect.width * 100;
+    const dy = (e.clientY - cropDrag.startY) / rect.height * 100;
+    const s = cropDrag.start;
+
+    if (cropDrag.dir === 'move') {
+      crop.x = s.x + dx;
+      crop.y = s.y + dy;
+    } else {
+      let { x, y, w, h } = s;
+      if (cropDrag.dir.includes('n')) { y = s.y + dy; h = s.h - dy; }
+      if (cropDrag.dir.includes('s')) { h = s.h + dy; }
+      if (cropDrag.dir.includes('w')) { x = s.x + dx; w = s.w - dx; }
+      if (cropDrag.dir.includes('e')) { w = s.w + dx; }
+      crop = { x, y, w, h };
+    }
+    clampCrop();
+    applyCropBox();
+  }
+
+  function onCropPointerUp() { cropDrag = null; }
+
+  cropBox.addEventListener('pointerdown', onCropPointerDown);
+  cropBox.querySelectorAll('.crop-handle').forEach(h => h.addEventListener('pointerdown', onCropPointerDown));
+  cropBox.addEventListener('pointermove', onCropPointerMove);
+  cropBox.addEventListener('pointerup', onCropPointerUp);
+  cropBox.addEventListener('pointercancel', onCropPointerUp);
+
+  window.openCropTool = function() {
+    crop = { x: 10, y: 10, w: 80, h: 80 };
+    document.getElementById('crop-status').textContent = '';
+    cropModal.style.display = 'flex';
+    const init = () => applyCropBox();
+    if (cropImg.complete && cropImg.naturalWidth) init();
+    else cropImg.onload = init;
+  };
+
+  window.closeCropTool = function() {
+    cropModal.style.display = 'none';
+  };
+
+  window.saveCrop = async function(mode) {
+    if (mode === 'overwrite' && !confirm('Overwrite the original file with this crop?\n\nThis cannot be undone.')) return;
+
+    const nw = cropImg.naturalWidth, nh = cropImg.naturalHeight;
+    const left = Math.round(crop.x / 100 * nw);
+    const top  = Math.round(crop.y / 100 * nh);
+    const width  = Math.min(Math.round(crop.w / 100 * nw), nw - left);
+    const height = Math.min(Math.round(crop.h / 100 * nh), nh - top);
+
+    const dupBtn   = document.getElementById('crop-save-dup');
+    const overBtn  = document.getElementById('crop-save-over');
+    const status   = document.getElementById('crop-status');
+    dupBtn.disabled = true; overBtn.disabled = true;
+    status.textContent = 'Saving…';
+
+    const r = await fetch(`/api/photo/${PID}/crop`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ x: left, y: top, width, height, mode }),
+    });
+    const d = await r.json();
+    dupBtn.disabled = false; overBtn.disabled = false;
+
+    if (!d.ok) { status.textContent = 'Failed: ' + (d.error || 'unknown error'); return; }
+
+    if (mode === 'overwrite') {
+      status.textContent = 'Saved — reloading…';
+      setTimeout(() => location.reload(), 600);
+    } else {
+      status.innerHTML = `Saved as duplicate — <a href="/photo/${d.newPhotoId}">view it</a>`;
+    }
+  };
+}
+
 async function clearWebCache() {
   const btn = document.getElementById('clear-cache-btn');
   btn.textContent = '⏳ Clearing…';
@@ -436,8 +586,8 @@ async function deletePhoto() {
 
 document.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-  <% if (prevId) { %>if (e.key === 'ArrowLeft') location.href = '/photo/<%= prevId %>';<% } %>
-  <% if (nextId) { %>if (e.key === 'ArrowRight') location.href = '/photo/<%= nextId %>';<% } %>
+  <% if (prevId) { %>if (e.key === 'ArrowLeft') location.href = '/photo/<%= prevId %><%- navSuffix %>';<% } %>
+  <% if (nextId) { %>if (e.key === 'ArrowRight') location.href = '/photo/<%= nextId %><%- navSuffix %>';<% } %>
 });
 </script>
 

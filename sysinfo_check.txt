@@ -1,0 +1,39 @@
+=== HWiNFO64 === 
+not found 
+INFO: No tasks are running which match the specified criteria.
+ 
+=== Rainmeter === 
+FOUND: C:\Program Files\Rainmeter\Rainmeter.exe 
+File Not Found
+ 
+=== Elgato Stream Deck === 
+FOUND: StreamDeck.exe 
+com.arkyasmal.windowactions.sdPlugin
+com.barraider.battery.sdPlugin
+com.barraider.speedtest.sdPlugin
+com.barraider.tts.sdPlugin
+com.elgato.analogclock.sdPlugin
+com.elgato.discord.sdPlugin
+com.elgato.keycreator.sdPlugin
+com.elgato.memorygame.sdPlugin
+com.elgato.slack.sdPlugin
+com.elgato.spotify.sdPlugin
+com.elgato.tutorial.sdPlugin
+com.elgato.volume-controller.sdPlugin
+com.fredemmott.audiooutputswitch.sdPlugin
+com.nicollasr.streamdeckvsc.sdPlugin
+com.viddie.dice.sdPlugin
+dev.parasolcorp.weatherdeck.sdPlugin
+ 
+=== MSI Afterburner / RTSS === 
+File Not Found
+ 
+=== LibreHardwareMonitor / OpenHardwareMonitor === 
+The filename, directory name, or volume label syntax is incorrect.
+ 
+=== AMD Software === 
+
+Image Name                     PID Session Name        Session#    Mem Usage
+========================= ======== ================ =========== ============
+RadeonSoftware.exe           19640 Console                    1     30,376 K
+done 

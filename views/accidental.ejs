@@ -1,0 +1,246 @@
+<%- include('partials/header', { title: 'Accidental Shots', page, breadcrumbs: [] }) %>
+
+<div class="acc-wrap">
+  <div class="acc-top">
+    <div>
+      <div class="acc-title">Accidental Shots</div>
+      <div class="acc-sub" id="acc-status">Finds photos that are very dark, blown out, blank or blurry, so you can review and delete them.</div>
+    </div>
+    <button class="acc-btn acc-btn-primary" id="scan-btn" onclick="startScan()">Scan library</button>
+  </div>
+
+  <div class="acc-prog" id="prog" style="display:none"><div id="prog-bar"></div></div>
+
+  <div class="acc-controls" id="controls" style="display:none">
+    <div class="acc-filters" id="filters"></div>
+    <label class="acc-slider">Sensitivity
+      <input type="range" id="sens" min="1" max="5" value="3" oninput="render()">
+      <span id="sens-lbl">Normal</span>
+    </label>
+    <div class="acc-bulk">
+      <span id="sel-count">0 selected</span>
+      <button class="acc-btn" onclick="selectAll(true)">Select all shown</button>
+      <button class="acc-btn" onclick="selectAll(false)">Clear</button>
+      <button class="acc-btn acc-btn-danger" id="del-btn" onclick="deleteSelected()" disabled>Delete selected</button>
+    </div>
+  </div>
+
+  <div class="acc-grid" id="grid"></div>
+  <div class="acc-empty" id="empty" style="display:none"></div>
+</div>
+
+<!-- lightbox -->
+<div class="acc-lb" id="lb" style="display:none" onclick="closeLb()">
+  <img id="lb-img" alt="">
+  <div class="acc-lb-bar" onclick="event.stopPropagation()">
+    <span id="lb-info"></span>
+    <a id="lb-open" target="_blank" class="acc-btn">Open photo page</a>
+    <button class="acc-btn" onclick="closeLb()">Close</button>
+  </div>
+</div>
+
+<style>
+.acc-wrap{padding-bottom:60px}
+.acc-top{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:16px 20px;flex-wrap:wrap}
+.acc-title{font-size:1.2rem;font-weight:700}
+.acc-sub{font-size:.85rem;opacity:.7;margin-top:2px}
+.acc-btn{border:1px solid #888;background:transparent;color:inherit;border-radius:4px;padding:7px 13px;font-size:.8rem;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}
+.acc-btn:hover{background:rgba(128,128,128,.18)}
+.acc-btn:disabled{opacity:.4;cursor:not-allowed}
+.acc-btn-primary{background:#2e6da4;border-color:#2e6da4;color:#fff}
+.acc-btn-primary:hover{background:#245a8c}
+.acc-btn-danger{background:#c0392b;border-color:#c0392b;color:#fff}
+.acc-btn-danger:hover{background:#a53125}
+.acc-prog{height:4px;background:rgba(128,128,128,.25)}
+.acc-prog div{height:100%;width:0;background:#2e6da4;transition:width .3s}
+.acc-controls{display:flex;gap:18px;align-items:center;flex-wrap:wrap;padding:12px 20px;position:sticky;top:0;z-index:5;background:var(--bg,#fff);border-bottom:1px solid rgba(128,128,128,.3)}
+.acc-filters{display:flex;gap:6px;flex-wrap:wrap}
+.acc-chip{border:1px solid #888;border-radius:999px;padding:4px 11px;font-size:.78rem;cursor:pointer;user-select:none}
+.acc-chip.on{background:#2e6da4;border-color:#2e6da4;color:#fff}
+.acc-slider{font-size:.8rem;display:flex;gap:8px;align-items:center}
+.acc-bulk{margin-left:auto;display:flex;gap:8px;align-items:center;font-size:.82rem}
+.acc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px;padding:16px 20px}
+.acc-card{position:relative;border:2px solid transparent;border-radius:6px;overflow:hidden;background:rgba(128,128,128,.15);cursor:pointer}
+.acc-card.sel{border-color:#c0392b}
+.acc-card img{width:100%;aspect-ratio:1/1;object-fit:cover;display:block}
+.acc-card .chk{position:absolute;top:7px;left:7px;width:20px;height:20px;accent-color:#c0392b;cursor:pointer}
+.acc-card .keep{position:absolute;top:6px;right:6px;background:rgba(0,0,0,.6);color:#fff;border:none;border-radius:3px;font-size:.68rem;padding:3px 7px;cursor:pointer;opacity:0;transition:opacity .15s}
+.acc-card:hover .keep{opacity:1}
+.acc-tags{padding:6px 8px;font-size:.7rem;display:flex;gap:4px;flex-wrap:wrap}
+.acc-tag{background:rgba(128,128,128,.3);border-radius:3px;padding:1px 6px}
+.acc-name{padding:0 8px 7px;font-size:.68rem;opacity:.65;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acc-empty{text-align:center;padding:60px 20px;opacity:.7}
+.acc-lb{position:fixed;inset:0;background:rgba(0,0,0,.88);z-index:100;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px}
+.acc-lb img{max-width:92vw;max-height:80vh;object-fit:contain}
+.acc-lb-bar{display:flex;gap:10px;align-items:center;color:#fff}
+.acc-lb-bar .acc-btn{color:#fff;border-color:#aaa}
+</style>
+
+<script>
+// thresholds per sensitivity level (1 = strict/fewest, 5 = loose/most)
+const LEVELS = {
+  1: { dark: 20, bright: 240, flat: 10, blur: 8 },
+  2: { dark: 28, bright: 235, flat: 14, blur: 15 },
+  3: { dark: 35, bright: 230, flat: 18, blur: 25 },
+  4: { dark: 42, bright: 225, flat: 22, blur: 40 },
+  5: { dark: 50, bright: 220, flat: 25, blur: 60 },
+};
+const LABELS = { 1: 'Strict', 2: 'Cautious', 3: 'Normal', 4: 'Loose', 5: 'Very loose' };
+const REASONS = { dark: 'Too dark', bright: 'Blown out', flat: 'Blank / no detail', blur: 'Blurry' };
+
+let items = [];
+let dismissed = new Set();
+try { dismissed = new Set(JSON.parse(localStorage.getItem('acc-dismissed') || '[]')); } catch {}
+let selected = new Set();
+let activeReasons = new Set(Object.keys(REASONS));
+let shown = [];
+let scanning = false;
+
+function reasonsFor(it, t) {
+  const r = [];
+  if (it.mean < t.dark) r.push('dark');
+  if (it.mean > t.bright) r.push('bright');
+  if (it.std < t.flat && !r.length) r.push('flat');
+  if (it.sharp < t.blur && !r.length) r.push('blur');
+  return r;
+}
+
+async function startScan() {
+  if (scanning) return;
+  scanning = true;
+  const btn = document.getElementById('scan-btn');
+  btn.disabled = true; btn.textContent = 'Scanning…';
+  document.getElementById('prog').style.display = 'block';
+  const r = await (await fetch('/api/accidental/scan', { method: 'POST' })).json();
+  if (!r.ok && r.error !== 'Scan already running') alert(r.error || 'Failed');
+  poll();
+}
+
+async function poll() {
+  const d = await (await fetch('/api/accidental/status')).json();
+  const status = document.getElementById('acc-status');
+  if (d.status === 'scanning') {
+    const pct = d.total ? Math.round(d.scanned / d.total * 100) : 2;
+    document.getElementById('prog-bar').style.width = pct + '%';
+    status.textContent = `Analysing photos… ${d.scanned.toLocaleString()} / ${d.total.toLocaleString()}`;
+    return setTimeout(poll, 800);
+  }
+  scanning = false;
+  const btn = document.getElementById('scan-btn');
+  btn.disabled = false; btn.textContent = 'Re-scan';
+  document.getElementById('prog').style.display = 'none';
+  if (d.status === 'error') { status.textContent = 'Scan failed: ' + d.error; return; }
+  if (d.status === 'done') {
+    items = d.items;
+    document.getElementById('controls').style.display = 'flex';
+    buildFilters();
+    render();
+  }
+}
+
+function buildFilters() {
+  document.getElementById('filters').innerHTML = Object.entries(REASONS).map(([k, v]) =>
+    `<span class="acc-chip ${activeReasons.has(k) ? 'on' : ''}" onclick="toggleReason('${k}')">${v}</span>`).join('');
+}
+function toggleReason(k) {
+  activeReasons.has(k) ? activeReasons.delete(k) : activeReasons.add(k);
+  buildFilters(); render();
+}
+
+function render() {
+  const lvl = +document.getElementById('sens').value;
+  document.getElementById('sens-lbl').textContent = LABELS[lvl];
+  const t = LEVELS[lvl];
+  shown = [];
+  for (const it of items) {
+    if (dismissed.has(it.id)) continue;
+    const r = reasonsFor(it, t).filter(x => activeReasons.has(x));
+    if (r.length) shown.push({ ...it, reasons: r });
+  }
+  const ids = new Set(shown.map(s => s.id));
+  for (const id of [...selected]) if (!ids.has(id)) selected.delete(id);
+
+  const grid = document.getElementById('grid');
+  const empty = document.getElementById('empty');
+  if (!shown.length) {
+    grid.innerHTML = '';
+    empty.style.display = 'block';
+    empty.textContent = items.length ? 'Nothing matches these filters.' : 'No likely accidental shots found.';
+  } else {
+    empty.style.display = 'none';
+    grid.innerHTML = shown.map(s => `
+      <div class="acc-card ${selected.has(s.id) ? 'sel' : ''}" id="c-${s.id}" onclick="openLb(${s.id})">
+        <img src="/thumb/${s.id}" loading="lazy" alt="">
+        <input type="checkbox" class="chk" ${selected.has(s.id) ? 'checked' : ''} onclick="event.stopPropagation()" onchange="toggleSel(${s.id}, this.checked)">
+        <button class="keep" onclick="event.stopPropagation();keepPhoto(${s.id})" title="Not accidental: hide from this list">KEEP</button>
+        <div class="acc-tags">${s.reasons.map(r => `<span class="acc-tag">${REASONS[r]}</span>`).join('')}</div>
+        <div class="acc-name" title="${esc(s.rel_path)} / ${esc(s.filename)}">${esc(s.filename)}</div>
+      </div>`).join('');
+  }
+  document.getElementById('acc-status').textContent =
+    `${shown.length.toLocaleString()} possible accidental shot${shown.length === 1 ? '' : 's'}`;
+  updateCount();
+}
+
+function toggleSel(id, on) {
+  on ? selected.add(id) : selected.delete(id);
+  const c = document.getElementById('c-' + id);
+  if (c) c.classList.toggle('sel', on);
+  updateCount();
+}
+function selectAll(on) {
+  selected = on ? new Set(shown.map(s => s.id)) : new Set();
+  document.querySelectorAll('.acc-card').forEach(c => {
+    const id = +c.id.slice(2);
+    c.classList.toggle('sel', selected.has(id));
+    c.querySelector('.chk').checked = selected.has(id);
+  });
+  updateCount();
+}
+function updateCount() {
+  document.getElementById('sel-count').textContent = `${selected.size} selected`;
+  document.getElementById('del-btn').disabled = !selected.size;
+}
+
+function keepPhoto(id) {
+  dismissed.add(id);
+  try { localStorage.setItem('acc-dismissed', JSON.stringify([...dismissed])); } catch {}
+  selected.delete(id);
+  render();
+}
+
+async function deleteSelected() {
+  const ids = [...selected];
+  if (!ids.length) return;
+  if (!confirm(`Permanently delete ${ids.length} photo${ids.length === 1 ? '' : 's'} from disk and the library? This cannot be undone.`)) return;
+  const r = await fetch('/api/photos/bulk-action', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids, action: 'delete' }),
+  });
+  if (!r.ok) { alert('Delete failed'); return; }
+  const gone = new Set(ids);
+  items = items.filter(i => !gone.has(i.id));
+  selected.clear();
+  render();
+}
+
+function openLb(id) {
+  const s = shown.find(x => x.id === id); if (!s) return;
+  document.getElementById('lb-img').src = '/full/' + id;
+  document.getElementById('lb-open').href = '/photo/' + id;
+  document.getElementById('lb-info').textContent = `${s.filename} · brightness ${s.mean} · contrast ${s.std} · sharpness ${s.sharp}`;
+  document.getElementById('lb').style.display = 'flex';
+}
+function closeLb() { document.getElementById('lb').style.display = 'none'; document.getElementById('lb-img').src = ''; }
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeLb(); });
+
+function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
+// pick up an existing / in-progress scan when the page loads
+fetch('/api/accidental/status').then(r => r.json()).then(d => {
+  if (d.status === 'scanning') { scanning = true; document.getElementById('scan-btn').disabled = true; document.getElementById('prog').style.display = 'block'; poll(); }
+  else if (d.status === 'done') poll();
+});
+</script>
+
+<%- include('partials/footer') %>

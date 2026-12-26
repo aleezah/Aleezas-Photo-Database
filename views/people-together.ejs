@@ -1,0 +1,43 @@
+<%
+const names = people.map(p => p.name || 'Unknown');
+const title = names.join(' & ');
+const breadcrumbs = [
+  { label: 'People', url: '/people' },
+  { label: title, url: '' },
+];
+%>
+<%- include('partials/header', { title, page, breadcrumbs, favs: false }) %>
+
+<div class="person-header">
+  <div class="together-faces">
+    <% for (const p of people) { %>
+    <div class="person-header-face together-face">
+      <img src="/immich-person-thumb/<%= p.id %>" alt="" onerror="this.parentNode.innerHTML='&#128100;'">
+    </div>
+    <% } %>
+  </div>
+  <div class="person-header-info">
+    <h1><%= title %></h1>
+    <p class="subtitle"><%= photos.length %> photo<%= photos.length !== 1 ? 's' : '' %> together</p>
+    <div class="person-header-actions">
+      <a class="btn-ghost" href="/people">← Back to People</a>
+    </div>
+  </div>
+</div>
+
+<% if (!photos.length) { %>
+<p class="empty-state">No photos found with all of these people together.</p>
+<% } else { %>
+<div class="photo-grid">
+  <% for (const p of photos) { %>
+  <a class="photo-thumb-wrap <%= p.hidden ? 'is-hidden' : '' %> <%= p.favorite ? 'is-favorite' : '' %>"
+     href="/photo/<%= p.id %>">
+    <img src="/thumb/<%= p.id %>" alt="<%= p.filename %>" loading="lazy">
+    <% if (p.hidden)   { %><span class="hidden-indicator">&#128274;</span><% } %>
+    <% if (p.favorite) { %><span class="fav-indicator">♥</span><% } %>
+  </a>
+  <% } %>
+</div>
+<% } %>
+
+<%- include('partials/footer') %>
