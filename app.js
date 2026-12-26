@@ -2319,7 +2319,12 @@ app.get('/albums', (req, res) => {
       rolls: list.sort((a, b) => (a.date_sort || '9999').localeCompare(b.date_sort || '9999') || a.rel_path.localeCompare(b.rel_path)),
     }))
     .sort((a, b) => a.year === 'Unknown' ? 1 : b.year === 'Unknown' ? -1 : b.year.localeCompare(a.year));
-  res.render('albums', { page: 'albums', groups, medium, total: rolls.length });
+  const year = groups.some(g => g.year === req.query.year) ? req.query.year : '';
+  const summary = groups.map(g => ({
+    year: g.year, count: g.rolls.length, photos: g.rolls.reduce((n, r) => n + r.photo_count, 0),
+    preview_id: (g.rolls.find(r => r.preview_id) || {}).preview_id,
+  }));
+  res.render('albums', { page: 'albums', groups: year ? groups.filter(g => g.year === year) : [], summary, year, medium, total: rolls.length });
 });
 
 // ── find a photo by taking a photo of it ──────────────────────────────────────
