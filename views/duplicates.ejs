@@ -312,6 +312,17 @@ async function startScan() {
   pollProgress();
 }
 
+// pick up a finished / in-progress background scan when the page loads
+fetch('/api/duplicates/status').then(r => r.json()).then(d => {
+  if (d.status === 'scanning' || d.status === 'done') {
+    scanning = true;
+    document.getElementById('scan-btn').disabled = true;
+    document.getElementById('prog-outer').style.display = 'block';
+    document.getElementById('prog-label').style.display = 'block';
+    pollProgress();
+  }
+});
+
 function setStatus(msg) {
   document.getElementById('top-status').textContent = msg;
 }

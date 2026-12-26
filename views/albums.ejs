@@ -1,8 +1,9 @@
 <%- include('partials/header', { title: 'Albums by Year', page, breadcrumbs: [], favs: false }) %>
 <%
-  const mq = medium ? 'medium=' + medium : '';
-  const link = (y) => '/albums' + (y || mq ? '?' : '') + [y ? 'year=' + encodeURIComponent(y) : '', mq].filter(Boolean).join('&');
-  const mlink = (m) => '/albums' + (m || year ? '?' : '') + [year ? 'year=' + encodeURIComponent(year) : '', m ? 'medium=' + m : ''].filter(Boolean).join('&');
+  const qs = (o) => { const p = Object.entries(o).filter(([, x]) => x).map(([k, x]) => k + '=' + encodeURIComponent(x)); return '/albums' + (p.length ? '?' + p.join('&') : ''); };
+  const sq = sort === 'date_asc' ? '' : sort;
+  const link  = (y) => qs({ year: y, medium, sort: sq });
+  const mlink = (m) => qs({ year, medium: m, sort: sq });
 %>
 
 <div class="page-header">
@@ -18,12 +19,28 @@
   <a class="tab-btn" href="/cameras">Cameras</a>
 </div>
 
-<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:24px">
+<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:24px;align-items:center">
   <a class="btn-ghost" style="<%= !year ? 'font-weight:700' : '' %>" href="<%= link('') %>">All years</a>
   <% for (const y of summary) { %>
   <a class="btn-ghost" style="<%= y.year === year ? 'font-weight:700;border-color:var(--text)' : '' %>" href="<%= link(y.year) %>"><%= y.year %></a>
   <% } %>
 </div>
+
+<% if (year) { %>
+<form method="get" style="margin:-8px 0 20px;display:flex;gap:8px;align-items:center">
+  <input type="hidden" name="year" value="<%= year %>">
+  <% if (medium) { %><input type="hidden" name="medium" value="<%= medium %>"><% } %>
+  <span class="filter-label">Sort</span>
+  <select name="sort" class="sort-select" onchange="this.form.submit()">
+    <option value="date_asc"    <%= sort === 'date_asc' ? 'selected' : '' %>>Date (oldest first)</option>
+    <option value="date_desc"   <%= sort === 'date_desc' ? 'selected' : '' %>>Date (newest first)</option>
+    <option value="name_asc"    <%= sort === 'name_asc' ? 'selected' : '' %>>Name (A–Z)</option>
+    <option value="name_desc"   <%= sort === 'name_desc' ? 'selected' : '' %>>Name (Z–A)</option>
+    <option value="photos_desc" <%= sort === 'photos_desc' ? 'selected' : '' %>>Most photos</option>
+    <option value="photos_asc"  <%= sort === 'photos_asc' ? 'selected' : '' %>>Fewest photos</option>
+  </select>
+</form>
+<% } %>
 
 <% if (!year) { %>
 <div class="roll-grid">

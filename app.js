@@ -2148,6 +2148,21 @@ function computeFileHash(filePath) {
   });
 }
 
+// Cheap fingerprint: size + first and last 256KB. Files that differ here can't be
+// identical, so only the survivors need a full (slow) hash.
+async function quickHash(filePath, size) {
+  let fh;
+  try {
+    fh = await fs.promises.open(filePath, 'r');
+    const len = Math.min(262144, size);
+    const buf = Buffer.alloc(len);
+    const h = crypto.createHash('md5').update(String(size));
+    await fh.read(buf, 0, len, 0); h.update(buf);
+    if (size > len) { await fh.read(buf, 0, len, size - len); h.update(buf); }
+    return h.digest('hex');
+  } catch { return null; } finally { if (fh) await fh.close(); }
+}
+
 app.get('/duplicates', (req, res) => {
   res.render('duplicates', { page: 'duplicates', breadcrumbs: [] });
 });
@@ -2156,16 +2171,18 @@ app.get('/api/duplicates/status', (req, res) => {
   res.json(dupScanState || { status: 'idle' });
 });
 
-app.post('/api/duplicates/scan', async (req, res) => {
-  if (dupScanState && dupScanState.status === 'scanning') {
-    return res.json({ ok: false, error: 'Scan already running' });
-  }
-
-  dupScanState = { status: 'scanning', scanned: 0, total: 0, groups: [] };
+app.post('/api/duplicates/scan', (req, res) => {
+  if (!startDupScan()) return res.json({ ok: false, error: 'Scan already running' });
   res.json({ ok: true });
+});
+
+// Returns a promise that settles when the scan ends, or null if one is already running.
+function startDupScan() {
+  if (dupScanState && dupScanState.status === 'scanning') return null;
+  dupScanState = { status: 'scanning', scanned: 0, total: 0, groups: [] };
 
   // Run in background
-  (async () => {
+  return (async () => {
     const conn = db();
     const photos = conn.prepare(
       'SELECT p.id, p.file_path, p.filename, r.rel_path, r.id as roll_id FROM photos p JOIN rolls r ON p.roll_id=r.id WHERE p.hidden=0'
@@ -2183,7 +2200,19 @@ app.post('/api/duplicates/scan', async (req, res) => {
     }
 
     // Only hash files that share a size with at least one other file
-    const candidates = [...sizeGroups.values()].filter(g => g.length > 1).flat();
+    const sizeCandidates = [...sizeGroups.entries()].filter(([, g]) => g.length > 1);
+    const quickGroups = new Map();
+    dupScanState.total = sizeCandidates.reduce((n, [, g]) => n + g.length, 0);
+    for (const [size, g] of sizeCandidates) {
+      for (const p of g) {
+        const q = await quickHash(p.file_path, size);
+        if (q) { if (!quickGroups.has(q)) quickGroups.set(q, []); quickGroups.get(q).push(p); }
+        dupScanState.scanned++;
+      }
+    }
+    // full hash only where the quick fingerprint collides
+    const candidates = [...quickGroups.values()].filter(g => g.length > 1).flat();
+    dupScanState.scanned = 0;
     dupScanState.total = candidates.length;
 
     const hashGroups = new Map();
@@ -2203,7 +2232,7 @@ app.post('/api/duplicates/scan', async (req, res) => {
   })().catch(err => {
     dupScanState = { status: 'error', error: err.message };
   });
-});
+}
 
 // ── Accidental-shot finder ───────────────────────────────────────────────────
 // Analyses a small greyscale version of each image for brightness, contrast and
@@ -2249,19 +2278,27 @@ app.get('/api/accidental/status', (req, res) => {
 });
 
 app.post('/api/accidental/scan', (req, res) => {
-  if (accScanState && accScanState.status === 'scanning') {
-    return res.json({ ok: false, error: 'Scan already running' });
-  }
-  accScanState = { status: 'scanning', scanned: 0, total: 0, items: [] };
+  if (!startAccScan()) return res.json({ ok: false, error: 'Scan already running' });
   res.json({ ok: true });
+});
 
-  (async () => {
+// Metrics are cached per photo, so re-scans only analyse photos added since last time.
+{ const c = db();
+  c.exec('CREATE TABLE IF NOT EXISTS accidental_metrics (photo_id INTEGER PRIMARY KEY, mean REAL, std REAL, sharp REAL)');
+  c.close(); }
+
+function startAccScan() {
+  if (accScanState && accScanState.status === 'scanning') return null;
+  accScanState = { status: 'scanning', scanned: 0, total: 0, items: [] };
+
+  return (async () => {
     const conn = db();
     const photos = conn.prepare(
       `SELECT p.id, p.filename, p.file_path, r.rel_path FROM photos p
        JOIN rolls r ON p.roll_id=r.id WHERE COALESCE(p.hidden,0)=0 AND COALESCE(r.hidden,0)=0`
     ).all().filter(p => !isVideoFile(p.file_path));
-    conn.close();
+    const cached = new Map(conn.prepare('SELECT photo_id, mean, std, sharp FROM accidental_metrics').all().map(r => [r.photo_id, r]));
+    const saveMetric = conn.prepare('INSERT OR REPLACE INTO accidental_metrics (photo_id, mean, std, sharp) VALUES (?,?,?,?)');
     accScanState.total = photos.length;
 
     const items = [];
@@ -2270,7 +2307,8 @@ app.post('/api/accidental/scan', (req, res) => {
       while (next < photos.length) {
         const p = photos[next++];
         try {
-          const m = await analyzeShot(p.file_path);
+          let m = cached.get(p.id);
+          if (!m) { m = await analyzeShot(p.file_path); saveMetric.run(p.id, m.mean, m.std, m.sharp); }
           // loosest thresholds; the page narrows these down
           if (m.mean < 50 || m.mean > 220 || m.std < 25 || m.sharp < 60) {
             items.push({ id: p.id, filename: p.filename, rel_path: p.rel_path, ...m });
@@ -2280,9 +2318,22 @@ app.post('/api/accidental/scan', (req, res) => {
       }
     };
     await Promise.all([worker(), worker(), worker(), worker()]);
+    conn.close();
     accScanState = { status: 'done', scanned: photos.length, total: photos.length, items };
   })().catch(err => { accScanState = { status: 'error', error: err.message }; });
-});
+}
+
+// ── background scans ──────────────────────────────────────────────────────────
+// Run once shortly after startup, then every few hours, so the
+// Duplicates / Accidental pages already have results when you open them.
+async function runBackgroundScans() {
+  // duplicates are disk-bound, accidental is CPU-bound, so run them side by side
+  await Promise.all([
+    Promise.resolve(startDupScan()).catch(e => console.error('[auto] duplicates:', e.message)),
+    Promise.resolve(startAccScan()).catch(e => console.error('[auto] accidental:', e.message)),
+  ]);
+  try { await buildMatchIndex(); } catch (e) { console.error('[auto] match index:', e.message); }
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -2313,10 +2364,20 @@ app.get('/albums', (req, res) => {
     if (!byYear.has(y)) byYear.set(y, []);
     byYear.get(y).push(r);
   }
+  const leaf = r => r.rel_path.split(/[\\/]/).pop().toLowerCase();
+  const ALBUM_SORTS = {
+    date_asc:  (a, b) => (a.date_sort || '9999').localeCompare(b.date_sort || '9999') || leaf(a).localeCompare(leaf(b)),
+    date_desc: (a, b) => (b.date_sort || '').localeCompare(a.date_sort || '') || leaf(a).localeCompare(leaf(b)),
+    name_asc:  (a, b) => leaf(a).localeCompare(leaf(b)),
+    name_desc: (a, b) => leaf(b).localeCompare(leaf(a)),
+    photos_desc: (a, b) => b.photo_count - a.photo_count || leaf(a).localeCompare(leaf(b)),
+    photos_asc:  (a, b) => a.photo_count - b.photo_count || leaf(a).localeCompare(leaf(b)),
+  };
+  const sort = ALBUM_SORTS[req.query.sort] ? req.query.sort : 'date_asc';
   const groups = [...byYear.entries()]
     .map(([year, list]) => ({
       year,
-      rolls: list.sort((a, b) => (a.date_sort || '9999').localeCompare(b.date_sort || '9999') || a.rel_path.localeCompare(b.rel_path)),
+      rolls: list.sort(ALBUM_SORTS[sort]),
     }))
     .sort((a, b) => a.year === 'Unknown' ? 1 : b.year === 'Unknown' ? -1 : b.year.localeCompare(a.year));
   const year = groups.some(g => g.year === req.query.year) ? req.query.year : '';
@@ -2324,7 +2385,7 @@ app.get('/albums', (req, res) => {
     year: g.year, count: g.rolls.length, photos: g.rolls.reduce((n, r) => n + r.photo_count, 0),
     preview_id: (g.rolls.find(r => r.preview_id) || {}).preview_id,
   }));
-  res.render('albums', { page: 'albums', groups: year ? groups.filter(g => g.year === year) : [], summary, year, medium, total: rolls.length });
+  res.render('albums', { page: 'albums', groups: year ? groups.filter(g => g.year === year) : [], summary, year, medium, sort, total: rolls.length });
 });
 
 // ── find a photo by taking a photo of it ──────────────────────────────────────
@@ -2398,7 +2459,8 @@ async function buildMatchIndex() {
 app.get('/match', (req, res) => {
   const c = db();
   const indexed = c.prepare('SELECT COUNT(*) n FROM photo_hashes').get().n;
-  const total = c.prepare('SELECT COUNT(*) n FROM photos').get().n;
+  // videos can't be matched, so they don't count toward the total
+  const total = c.prepare("SELECT COUNT(*) n FROM photos WHERE lower(file_path) NOT GLOB '*.mp4' AND lower(file_path) NOT GLOB '*.mov' AND lower(file_path) NOT GLOB '*.avi' AND lower(file_path) NOT GLOB '*.mkv' AND lower(file_path) NOT GLOB '*.m4v' AND lower(file_path) NOT GLOB '*.webm'").get().n;
   c.close();
   res.render('match', { page: 'match', indexed, total });
 });
@@ -2456,6 +2518,7 @@ app.post('/api/match', express.raw({ type: () => true, limit: '40mb' }), async (
 
 app.listen(PORT, () => {
   console.log(`Film Archive → http://localhost:${PORT}`);
-  // Keep the find-by-photo index complete in the background (resumable, skips already-indexed photos).
-  setTimeout(() => buildMatchIndex(), 5000);
+  // Keep find-by-photo index, duplicate and accidental results fresh in the background.
+  setTimeout(runBackgroundScans, 5000);
+  setInterval(runBackgroundScans, 6 * 60 * 60 * 1000);
 });
