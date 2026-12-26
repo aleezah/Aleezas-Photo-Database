@@ -8,6 +8,8 @@
   <button class="search-tab search-tab--active" id="tab-keyword" onclick="switchTab('keyword')">Photos</button>
   <button class="search-tab" id="tab-albums" onclick="switchTab('albums')">Albums</button>
   <button class="search-tab" id="tab-visual" onclick="switchTab('visual')">Visual Search</button>
+  <a class="search-tab" href="/match">Find by Photo</a>
+  <a class="search-tab <%= favs ? 'search-tab--active' : '' %>" href="/search?favs=1">Favorites</a>
 </div>
 
 <!-- Keyword search -->

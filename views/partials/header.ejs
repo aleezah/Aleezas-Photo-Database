@@ -11,87 +11,16 @@
     <a class="nav-logo" href="/">Archive</a>
     <div class="nav-links" id="nav-links">
       <%
-        const isFav = (typeof favs !== 'undefined') && !!favs;
-        const act = (...p) => p.includes(page) ? 'active' : '';
-        const groups = [
-          { label: 'Browse', pages: ['albums','rolls','digital','cameras','camera','videos'], items: [
-            ['/albums', 'Albums by year', ['albums']],
-            ['/rolls', 'Film rolls', ['rolls']],
-            ['/digital', 'Digital', ['digital']],
-            ['/cameras', 'Cameras', ['cameras','camera']],
-            ['/videos', 'Videos', ['videos']],
-          ]},
-          { label: 'Find', pages: ['search','match'], items: [
-            ['/search', 'Search', ['search'], !isFav],
-            ['/match', 'Find by photo', ['match']],
-            ['/search?favs=1', 'Favorites', ['search'], isFav],
-          ]},
-          { label: 'Manage', pages: ['shares','duplicates','accidental'], items: [
-            ['/shares', 'Shared', ['shares']],
-            ['/duplicates', 'Duplicates', ['duplicates']],
-            ['/accidental', 'Accidental', ['accidental']],
-          ]},
+        const navItems = [
+          ['/',        'Overview', ['index']],
+          ['/albums',  'Albums',   ['albums','rolls','digital','cameras','camera','roll']],
+          ['/people',  'People',   ['people']],
+          ['/videos',  'Videos',   ['videos']],
+          ['/search',  'Search',   ['search','match']],
+          ['/manage',  'Manage',   ['manage','shares','duplicates','accidental']],
         ];
-        const inGroup = g => g.pages.includes(page) && !(page === 'search' && isFav && g.label !== 'Find');
       %>
-      <a href="/" class="<%= act('index') %>">Overview</a>
-      <% for (const g of groups.slice(0,1)) { %>
-      <div class="nav-group <%= inGroup(g) ? 'active' : '' %>">
-        <button type="button" class="nav-group-btn" aria-haspopup="true"><%= g.label %> <span class="caret">&#9662;</span></button>
-        <div class="nav-menu">
-          <% for (const [href, label, pgs, extra] of g.items) { %>
-          <a href="<%= href %>" class="<%= pgs.includes(page) && extra !== false ? 'active' : '' %>"><%= label %></a>
-          <% } %>
-        </div>
-      </div>
+      <% for (const [href, label, pgs] of navItems) { %>
+      <a href="<%= href %>" class="<%= pgs.includes(page) ? 'active' : '' %>"><%= label %></a>
       <% } %>
-      <a href="/people" class="<%= act('people') %>">People</a>
-      <% for (const g of groups.slice(1)) { %>
-      <div class="nav-group <%= inGroup(g) ? 'active' : '' %>">
-        <button type="button" class="nav-group-btn" aria-haspopup="true"><%= g.label %> <span class="caret">&#9662;</span></button>
-        <div class="nav-menu">
-          <% for (const [href, label, pgs, extra] of g.items) { %>
-          <a href="<%= href %>" class="<%= pgs.includes(page) && extra !== false ? 'active' : '' %>"><%= label %></a>
-          <% } %>
-        </div>
-      </div>
-      <% } %>
-    </div>
-    <button class="hidden-toggle <%= showHidden ? 'hidden-toggle--on' : '' %>"
-            id="hidden-toggle-btn"
-            onclick="toggleHiddenView()"
-            title="<%= showHidden ? 'Click to hide private photos' : 'Click to reveal hidden photos' %>">
-      <%- showHidden ? '&#128065; Showing hidden' : '&#128274; Private' %>
-    </button>
-    <button class="nav-menu-btn" id="nav-menu-btn" aria-label="Toggle menu" aria-expanded="false">&#9776;</button>
-  </nav>
-  <main class="main">
-    <% if (typeof breadcrumbs !== 'undefined' && breadcrumbs && breadcrumbs.length) { %>
-    <nav class="breadcrumb">
-      <% for (let i = 0; i < breadcrumbs.length; i++) { %>
-        <% if (i < breadcrumbs.length - 1) { %>
-          <a href="<%= breadcrumbs[i].url %>"><%= breadcrumbs[i].label %></a>
-          <span class="sep">›</span>
-        <% } else { %>
-          <span><%= breadcrumbs[i].label %></span>
-        <% } %>
-      <% } %>
-    </nav>
-    <% } %>
-  <script>
-    async function toggleHiddenView() {
-      const r = await fetch('/api/toggle-show-hidden', { method: 'POST' });
-      location.reload();
-    }
-    (function() {
-      const btn = document.getElementById('nav-menu-btn');
-      const links = document.getElementById('nav-links');
-      if (btn && links) {
-        btn.addEventListener('click', function() {
-          const open = links.classList.toggle('open');
-          btn.setAttribute('aria-expanded', open);
-          btn.innerHTML = open ? '&#10005;' : '&#9776;';
-        });
-      }
-    })();
-  </script>
+

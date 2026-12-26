@@ -63,28 +63,6 @@ img { display: block; max-width: 100%; }
   color: var(--text);
 }
 
-/* nav dropdown groups */
-.nav-links { align-items: center; }
-.nav-group { position: relative; }
-.nav-group-btn {
-  background: none; border: 0; padding: 16px 0; cursor: pointer;
-  font: inherit; font-size: 0.9rem; color: var(--muted); transition: color 0.15s;
-}
-.nav-group-btn .caret { font-size: 0.7em; margin-left: 2px; }
-.nav-group:hover .nav-group-btn,
-.nav-group.open .nav-group-btn,
-.nav-group.active .nav-group-btn { color: var(--text); }
-.nav-menu {
-  display: none; position: absolute; top: 100%; left: -14px; min-width: 170px;
-  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(0,0,0,0.12); padding: 6px; z-index: 200;
-}
-.nav-group:hover .nav-menu,
-.nav-group:focus-within .nav-menu,
-.nav-group.open .nav-menu { display: block; }
-.nav-menu a { display: block; padding: 8px 12px; border-radius: 6px; white-space: nowrap; }
-.nav-menu a:hover { background: var(--bg); }
-
 /* ── main layout ──────────────────────────────────────────────────────────── */
 .main {
   max-width: 1280px;
@@ -1275,6 +1253,7 @@ select:focus,
   border-bottom: 2px solid var(--border);
 }
 .search-tab {
+  text-decoration: none;
   padding: 8px 18px;
   font-size: 0.88rem;
   font-weight: 500;
@@ -2037,12 +2016,6 @@ select:focus,
     color: var(--text);
   }
   .nav-links a:last-child { border-bottom: none; }
-  .nav-links { align-items: stretch; }
-  .nav-group-btn { display: block; width: 100%; text-align: left; padding: 12px 2px 4px; font-size: 0.75rem;
-    text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); pointer-events: none; }
-  .nav-group-btn .caret { display: none; }
-  .nav-menu { display: block; position: static; border: 0; box-shadow: none; padding: 0 0 0 10px; background: none; }
-  .nav-menu a { padding: 10px 2px; border-bottom: 1px solid var(--bg); }
 
   /* --- layout --- */
   .main { padding: 16px; }

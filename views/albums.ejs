@@ -9,6 +9,8 @@
   <a class="tab-btn <%= !medium ? 'active' : '' %>" href="/albums">All</a>
   <a class="tab-btn <%= medium === 'film' ? 'active' : '' %>" href="/albums?medium=film">Film</a>
   <a class="tab-btn <%= medium === 'digital' ? 'active' : '' %>" href="/albums?medium=digital">Digital</a>
+  <a class="tab-btn" href="/rolls">Roll tools</a>
+  <a class="tab-btn" href="/cameras">Cameras</a>
   <span style="margin-left:auto;display:inline-flex;gap:6px;flex-wrap:wrap">
     <% for (const g of groups) { %><a class="tab-btn" href="#y<%= g.year %>"><%= g.year %></a><% } %>
   </span>

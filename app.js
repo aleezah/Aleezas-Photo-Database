@@ -1378,6 +1378,14 @@ app.delete('/api/photo/:id', (req, res) => {
   res.json({ ok: true, rollId: row.roll_id });
 });
 
+app.get('/manage', (req, res) => {
+  res.render('manage', { page: 'manage', tools: [
+    { href: '/shares',     title: 'Shared',     desc: 'Public share links you have created' },
+    { href: '/duplicates', title: 'Duplicates', desc: 'Find and remove duplicate photos' },
+    { href: '/accidental', title: 'Accidental', desc: 'Review accidental shots' },
+  ] });
+});
+
 app.get('/shares', (req, res) => {
   const conn = db();
   const shares = conn.prepare(`
