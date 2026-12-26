@@ -16,7 +16,7 @@ const breadcrumbs = [
   </div>
   <div class="person-header-info">
     <h1 id="person-name-display"><%= person.name || 'Unknown' %></h1>
-    <p class="subtitle"><%= photos.length %> photos<% if (person.isHidden) { %> &bull; <span class="person-hidden-label">Hidden from People page</span><% } %></p>
+    <p class="subtitle"><%= totalCount %> photos<% if (totalPages > 1) { %> — page <%= currentPage %> of <%= totalPages %><% } %><% if (person.isHidden) { %> &bull; <span class="person-hidden-label">Hidden from People page</span><% } %></p>
     <div class="person-name-edit">
       <div style="position:relative;flex:1">
         <input type="text" id="name-input" value="<%= person.name || '' %>" placeholder="Enter name…"
@@ -27,6 +27,7 @@ const breadcrumbs = [
       <span class="save-status" id="name-status"></span>
     </div>
     <div class="person-header-actions">
+      <button class="btn-secondary" id="select-btn" onclick="toggleSelectMode()">Select</button>
       <button class="hide-btn <%= allHidden ? 'hide-btn--on' : '' %>" id="hide-all-btn" onclick="toggleHideAll()">
         <%- allHidden ? '&#128065; Unhide all photos' : '&#128274; Hide all photos' %>
       </button>
@@ -43,12 +44,37 @@ const breadcrumbs = [
   </div>
 </div>
 
-<div class="photo-grid">
+<div class="filter-bar">
+  <div class="filter-group">
+    <span class="filter-label">Type</span>
+    <select id="medium-select" class="sort-select" onchange="applyMedium(this.value)">
+      <option value="" <%= !medium ? 'selected' : '' %>>Film + digital</option>
+      <option value="film" <%= medium === 'film' ? 'selected' : '' %>>Film only</option>
+      <option value="digital" <%= medium === 'digital' ? 'selected' : '' %>>Digital only</option>
+    </select>
+  </div>
+  <div class="filter-group">
+    <span class="filter-label">Show</span>
+    <select id="page-size-select" class="sort-select" onchange="applyPageSize(this.value)">
+      <% for (const n of pageSizes) { %>
+      <option value="<%= n %>" <%= String(pageSize) === String(n) ? 'selected' : '' %>><%= n %></option>
+      <% } %>
+      <option value="all" <%= pageSize === 'all' ? 'selected' : '' %>>All</option>
+    </select>
+  </div>
+</div>
+
+<%
+const photoCtx = new URLSearchParams({ from: 'person', personId: person.id, pageSize, page: currentPage, ...(medium ? { medium } : {}) }).toString();
+const mq = medium ? '&medium=' + medium : '';
+%>
+<div class="photo-grid" id="photo-grid">
   <% for (const p of photos) { %>
   <div class="person-photo-wrap">
     <a class="photo-thumb-wrap <%= p.hidden ? 'is-hidden' : '' %> <%= p.favorite ? 'is-favorite' : '' %>"
-       href="/photo/<%= p.id %>">
+       href="/photo/<%= p.id %>?<%= photoCtx %>" data-id="<%= p.id %>">
       <img src="/thumb/<%= p.id %>" alt="<%= p.filename %>" loading="lazy">
+      <span class="select-check">&#10003;</span>
       <% if (p.hidden)   { %><span class="hidden-indicator">&#128274;</span><% } %>
       <% if (p.favorite) { %><span class="fav-indicator">♥</span><% } %>
     </a>
@@ -61,10 +87,113 @@ const breadcrumbs = [
   <% } %>
 </div>
 
+<!-- floating bulk action bar -->
+<div class="bulk-bar" id="bulk-bar" style="display:none">
+  <span class="bulk-count" id="bulk-count">0 selected</span>
+  <button class="bulk-btn" onclick="selectAll()">All</button>
+  <div class="bulk-divider"></div>
+  <button class="bulk-btn bulk-btn--hide" onclick="bulkDo('hide')">&#128274; Hide</button>
+  <button class="bulk-btn" onclick="bulkDo('unhide')">&#128065; Unhide</button>
+  <button class="bulk-btn bulk-btn--fav" onclick="bulkDo('favorite')">&#9825; Fav</button>
+  <div class="bulk-divider"></div>
+  <button class="bulk-btn bulk-btn--delete" onclick="bulkDelete()">&#128465; Delete</button>
+  <div class="bulk-divider"></div>
+  <button class="bulk-btn bulk-btn--cancel" onclick="toggleSelectMode()">Cancel</button>
+</div>
+
+<% if (totalPages > 1) { %>
+<div class="pagination">
+  <% if (currentPage > 1) { %>
+  <a class="page-btn" href="/person/<%= person.id %>?pageSize=<%= pageSize %><%= mq %>&page=<%= currentPage - 1 %>">← Prev</a>
+  <% } %>
+  <% for (const n of pageWindow(currentPage, totalPages)) { %>
+    <% if (n === '…') { %>
+    <span class="page-ellipsis">…</span>
+    <% } else { %>
+    <a class="page-num <%= n === currentPage ? 'page-num--active' : '' %>" href="/person/<%= person.id %>?pageSize=<%= pageSize %><%= mq %>&page=<%= n %>"><%= n %></a>
+    <% } %>
+  <% } %>
+  <% if (currentPage < totalPages) { %>
+  <a class="page-btn" href="/person/<%= person.id %>?pageSize=<%= pageSize %><%= mq %>&page=<%= currentPage + 1 %>">Next →</a>
+  <% } %>
+</div>
+<% } %>
+
 <script>
+const MEDIUM = '<%- medium || '' %>';
+function applyPageSize(value) {
+  location.href = `/person/<%- person.id %>?pageSize=${value}` + (MEDIUM ? '&medium=' + MEDIUM : '');
+}
+function applyMedium(value) {
+  const ps = document.getElementById('page-size-select').value;
+  location.href = `/person/<%- person.id %>?pageSize=${ps}` + (value ? '&medium=' + value : '');
+}
+
 const PERSON_ID = '<%- person.id %>';
 let allHidden = <%- allHidden ? 'true' : 'false' %>;
 let isHijabi  = <%- isHijabi  ? 'true' : 'false' %>;
+
+let selectMode = false;
+const selected = new Set();
+
+function toggleSelectMode() {
+  selectMode = !selectMode;
+  const grid = document.getElementById('photo-grid');
+  const bar  = document.getElementById('bulk-bar');
+  const btn  = document.getElementById('select-btn');
+  grid.classList.toggle('select-mode', selectMode);
+  bar.style.display  = selectMode ? 'flex' : 'none';
+  btn.textContent    = selectMode ? 'Cancel' : 'Select';
+  btn.classList.toggle('btn-secondary--active', selectMode);
+  if (!selectMode) {
+    selected.clear();
+    grid.querySelectorAll('.selected').forEach(el => el.classList.remove('selected'));
+    updateCount();
+  }
+}
+
+document.getElementById('photo-grid').addEventListener('click', e => {
+  if (!selectMode) return;
+  const thumb = e.target.closest('.photo-thumb-wrap');
+  if (!thumb) return;
+  e.preventDefault();
+  const id = parseInt(thumb.dataset.id);
+  if (selected.has(id)) { selected.delete(id); thumb.classList.remove('selected'); }
+  else                  { selected.add(id);    thumb.classList.add('selected');    }
+  updateCount();
+});
+
+function selectAll() {
+  document.querySelectorAll('#photo-grid .photo-thumb-wrap').forEach(el => {
+    selected.add(parseInt(el.dataset.id));
+    el.classList.add('selected');
+  });
+  updateCount();
+}
+
+function updateCount() {
+  document.getElementById('bulk-count').textContent =
+    selected.size === 0 ? 'None selected' : `${selected.size} selected`;
+}
+
+async function bulkDo(action) {
+  if (!selected.size) return;
+  const r = await fetch('/api/photos/bulk-action', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids: [...selected], action }),
+  });
+  if ((await r.json()).ok) location.reload();
+}
+
+async function bulkDelete() {
+  if (!selected.size) return;
+  if (!confirm(`Permanently delete ${selected.size} photo${selected.size !== 1 ? 's' : ''} from disk?\n\nThis cannot be undone.`)) return;
+  const r = await fetch('/api/photos/bulk-action', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids: [...selected], action: 'delete' }),
+  });
+  if ((await r.json()).ok) location.reload();
+}
 
 async function restorePerson() {
   await fetch(`/api/person/${PERSON_ID}/unhide-person`, { method: 'POST' });

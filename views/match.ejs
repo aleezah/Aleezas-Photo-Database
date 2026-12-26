@@ -1,0 +1,69 @@
+<%- include('partials/header', { title: 'Find by Photo', page, breadcrumbs: [], favs: false }) %>
+
+<div class="page-header">
+  <h1>Find by Photo</h1>
+  <p class="subtitle">Take a picture of a print or screen to find the original and its album</p>
+</div>
+
+<div class="visual-search-box" style="flex-wrap:wrap;gap:10px">
+  <input type="file" id="shot" accept="image/*" capture="environment" style="display:none">
+  <button class="btn-primary" onclick="document.getElementById('shot').click()">&#128247; Take photo</button>
+  <button class="btn-ghost" onclick="document.getElementById('pick').click()">Choose from library</button>
+  <input type="file" id="pick" accept="image/*" style="display:none">
+</div>
+
+<p class="visual-status" id="index-info">
+  <%= indexed.toLocaleString() %> of <%= total.toLocaleString() %> photos indexed.
+  <button class="btn-ghost" id="index-btn" onclick="buildIndex()"><%= indexed < total ? 'Index new photos' : 'Re-check for new photos' %></button>
+  <span id="index-prog"></span>
+</p>
+
+<img id="preview" alt="" style="display:none;max-width:220px;border-radius:8px;margin:12px 0">
+<div id="status" class="visual-status" style="display:none"></div>
+<div id="results" class="roll-grid" style="margin-top:16px"></div>
+
+<script>
+const fmtLabel = s => (s || '').replace(/^35mm prints \/ |^Digital \/ /, '');
+const leaf = p => (p || '').split(/[\\/]/).pop();
+
+for (const id of ['shot', 'pick']) {
+  document.getElementById(id).addEventListener('change', e => { if (e.target.files[0]) findMatch(e.target.files[0]); e.target.value = ''; });
+}
+
+async function findMatch(file) {
+  const status = document.getElementById('status'), out = document.getElementById('results'), prev = document.getElementById('preview');
+  prev.src = URL.createObjectURL(file); prev.style.display = '';
+  status.style.display = ''; status.textContent = 'Searching…'; out.innerHTML = '';
+  try {
+    const r = await fetch('/api/match', { method: 'POST', headers: { 'Content-Type': file.type || 'image/jpeg' }, body: file });
+    const d = await r.json();
+    if (d.error) { status.textContent = d.error; return; }
+    status.style.display = 'none';
+    if (d.results.length && d.results[0].score < 40) { status.style.display = ''; status.textContent = 'No strong match. Try again straight-on, well lit, with the print filling the frame (avoid glare). Weak guesses below.'; }
+    if (!d.results.length) { status.style.display = ''; status.textContent = 'No matches.'; return; }
+    out.innerHTML = d.results.map(p => `
+      <a class="roll-card" href="/photo/${p.id}">
+        <div class="roll-thumb"><img src="/thumb/${p.id}" alt="" loading="lazy"></div>
+        <div class="roll-info">
+          <div class="roll-path">${p.score}% match</div>
+          <div class="roll-camera-tag">${fmtLabel(p.camera_name)}</div>
+          <div class="roll-count">Album: ${leaf(p.rel_path)}${p.date_label ? ' · ' + p.date_label : ''}</div>
+          <div class="roll-count"><span onclick="event.preventDefault();event.stopPropagation();location.href='/roll/${p.roll_id}'" style="text-decoration:underline">Open album</span></div>
+        </div>
+      </a>`).join('');
+  } catch (e) { status.textContent = 'Error: ' + e.message; }
+}
+
+async function buildIndex() {
+  document.getElementById('index-btn').disabled = true;
+  await fetch('/api/match/index', { method: 'POST' });
+  const prog = document.getElementById('index-prog');
+  const t = setInterval(async () => {
+    const s = await (await fetch('/api/match/status')).json();
+    prog.textContent = ` ${s.done.toLocaleString()} / ${s.total.toLocaleString()}`;
+    if (!s.running) { clearInterval(t); prog.textContent = ` done — ${s.indexed.toLocaleString()} indexed`; document.getElementById('index-btn').disabled = false; }
+  }, 1000);
+}
+</script>
+
+<%- include('partials/footer') %>

@@ -195,6 +195,16 @@ app.locals.formatDateSort = ds => {
   return `${MONTH_ABBR[parseInt(mo, 10) - 1]} ${parseInt(d, 10)}, ${y}`;
 };
 
+// Windowed page-number list for pagination UI: first, last, a few around
+// current, and '…' gaps — e.g. [1, '…', 4, 5, 6, '…', 42].
+app.locals.pageWindow = (current, total, delta = 2) => {
+  const range = [];
+  for (let i = Math.max(1, current - delta); i <= Math.min(total, current + delta); i++) range.push(i);
+  if (range[0] > 1) { if (range[0] > 2) range.unshift('…'); range.unshift(1); }
+  if (range[range.length - 1] < total) { if (range[range.length - 1] < total - 1) range.push('…'); range.push(total); }
+  return range;
+};
+
 // ── db / file helpers ─────────────────────────────────────────────────────────
 
 function db() { return new Database(DB_PATH); }
@@ -663,8 +673,44 @@ app.get('/photo/:id', async (req, res) => {
   `).get(req.params.id);
   if (!photo) { conn.close(); return res.status(404).end(); }
 
-  const siblings = conn.prepare('SELECT id FROM photos WHERE roll_id=? ORDER BY filename')
-    .all(photo.roll_id).map(r => r.id);
+  // Came from the search page or a person's page? Prev/next should walk that
+  // same result set (in its chosen order), not the photo's own roll — and
+  // "back" should return to the exact page (query/pageSize/page) the user was on.
+  const fromSearch = req.query.from === 'search';
+  const fromPerson = req.query.from === 'person' && req.query.personId;
+  let siblings, navCtx = '', searchBackUrl = null, personBackUrl = null;
+
+  if (fromSearch) {
+    const { q = '', medium = '', camera = '', film = '', year = '', tag = '', favs = '', sort = 'date_desc' } = req.query;
+    const showHidden = res.locals.showHidden;
+    const qClauses = await parseSearchQuery(q);
+    const { whereSql, params } = buildSearchWhere({ qClauses, medium, camera, film, year, tag, favs, showHidden });
+    const orderBy = SEARCH_SORTS[sort] || SEARCH_SORTS.date_desc;
+    siblings = conn.prepare(`SELECT p.id ${whereSql} GROUP BY p.id ORDER BY ${orderBy}`).all(...params).map(r => r.id);
+
+    const ctxFields = { from: 'search', q, medium, camera, film, year, tag, favs, sort };
+    if (req.query.pageSize) ctxFields.pageSize = req.query.pageSize;
+    if (req.query.page) ctxFields.page = req.query.page;
+    navCtx = '&' + new URLSearchParams(ctxFields).toString();
+    const { from, ...backFields } = ctxFields;
+    searchBackUrl = '/search?' + new URLSearchParams(backFields).toString();
+  } else if (fromPerson) {
+    const personId = req.query.personId;
+    const medium = ['film', 'digital'].includes(req.query.medium) ? req.query.medium : '';
+    const allPersonPhotos = await getImmichPersonPhotos(personId, conn, medium);
+    siblings = allPersonPhotos.map(p => p.id);
+
+    const ctxFields = { from: 'person', personId };
+    if (medium) ctxFields.medium = medium;
+    if (req.query.pageSize) ctxFields.pageSize = req.query.pageSize;
+    if (req.query.page) ctxFields.page = req.query.page;
+    navCtx = '&' + new URLSearchParams(ctxFields).toString();
+    const { from, personId: pid, ...backFields } = ctxFields;
+    personBackUrl = `/person/${pid}?` + new URLSearchParams(backFields).toString();
+  } else {
+    siblings = conn.prepare('SELECT id FROM photos WHERE roll_id=? ORDER BY filename')
+      .all(photo.roll_id).map(r => r.id);
+  }
   const idx = siblings.indexOf(Number(req.params.id));
 
   const tags = conn.prepare(`
@@ -714,6 +760,7 @@ app.get('/photo/:id', async (req, res) => {
     prevId: idx > 0 ? siblings[idx - 1] : null,
     nextId: idx < siblings.length - 1 ? siblings[idx + 1] : null,
     photoNum: idx + 1, total: siblings.length,
+    navCtx, searchBackUrl, personBackUrl,
   });
 });
 
@@ -939,14 +986,92 @@ const SEARCH_SORTS = {
   name_desc: 'p.filename DESC',
 };
 
-app.get('/search', (req, res) => {
-  const { q = '', camera = '', film = '', year = '', tag = '', favs = '', sort = 'date_desc', page: pageStr = '1' } = req.query;
-  const PAGE_SIZE = 48;
-  const page = Math.max(1, parseInt(pageStr) || 1);
-  const offset = (page - 1) * PAGE_SIZE;
-  const showHidden = res.locals.showHidden;
-  const conn = db();
+const SEARCH_PAGE_SIZES = [25, 50, 100];
 
+// ── smart query parsing ───────────────────────────────────────────────────────
+// "Aleeza film october 2025" → person + film-camera + month + year, all ANDed.
+// Anything unrecognised falls back to a free-text match.
+const MONTHS = { january:1, jan:1, february:2, feb:2, march:3, mar:3, april:4, apr:4, may:5, june:6, jun:6,
+  july:7, jul:7, august:8, aug:8, september:9, sep:9, sept:9, october:10, oct:10, november:11, nov:11, december:12, dec:12 };
+const FILM_KW = new Set(['film', '35mm', 'analog', 'analogue']);
+const DIGITAL_KW = new Set(['digital']);
+
+let _peopleCache = { at: 0, list: [] };
+async function getNamedPeople() {
+  if (Date.now() - _peopleCache.at < 60000) return _peopleCache.list;
+  const list = [];
+  try {
+    let page = 1;
+    while (true) {
+      const r = await immichFetch(`/api/people?withHidden=false&size=500&page=${page}`);
+      if (!r.ok) break;
+      const data = await r.json();
+      for (const p of (data.people || [])) if (p.name) list.push({ id: p.id, name: p.name.toLowerCase() });
+      if (!data.hasNextPage) break;
+      page++;
+    }
+  } catch {}
+  _peopleCache = { at: Date.now(), list };
+  return list;
+}
+
+const _personPhotoCache = new Map(); // personId -> { at, ids }
+async function personPhotoIds(personId) {
+  const hit = _personPhotoCache.get(personId);
+  if (hit && Date.now() - hit.at < 60000) return hit.ids;
+  const conn = db();
+  let ids = [];
+  try { ids = (await getImmichPhotosForPeople([personId], conn)).map(p => p.id); } catch {}
+  conn.close();
+  _personPhotoCache.set(personId, { at: Date.now(), ids });
+  return ids;
+}
+
+async function parseSearchQuery(q) {
+  const clauses = [];
+  const tokens = (q || '').trim().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return clauses;
+  const people = await getNamedPeople();
+  const lower = tokens.map(t => t.toLowerCase().replace(/[,;]+$/, ''));
+
+  for (let i = 0; i < tokens.length; i++) {
+    const t = lower[i];
+    if (FILM_KW.has(t))    { clauses.push({ sql: "c.name LIKE '35mm prints / %'", params: [] }); continue; }
+    if (DIGITAL_KW.has(t)) { clauses.push({ sql: "c.name LIKE 'Digital / %'", params: [] }); continue; }
+    if (MONTHS[t])         { clauses.push({ sql: 'substr(r.date_sort,6,2)=?', params: [String(MONTHS[t]).padStart(2, '0')] }); continue; }
+    if (/^(19|20)\d\d$/.test(t)) { clauses.push({ sql: 'r.year=?', params: [t] }); continue; }
+
+    // person: longest run of tokens equal to a full name, else a first-name match
+    let matched = null, span = 1;
+    for (let n = Math.min(3, tokens.length - i); n >= 1 && !matched; n--) {
+      const phrase = lower.slice(i, i + n).join(' ');
+      const hits = people.filter(p => p.name === phrase);
+      if (hits.length) { matched = hits; span = n; }
+    }
+    if (!matched) {
+      const hits = people.filter(p => p.name.split(/\s+/)[0] === t);
+      if (hits.length) matched = hits;
+    }
+    if (matched) {
+      const idSet = new Set();
+      for (const p of matched) for (const id of await personPhotoIds(p.id)) idSet.add(Number(id));
+      clauses.push({ sql: `p.id IN (${idSet.size ? [...idSet].join(',') : '0'})`, params: [] });
+      i += span - 1;
+      continue;
+    }
+
+    clauses.push({
+      sql: '(p.notes LIKE ? OR r.film_stock LIKE ? OR r.date_label LIKE ? OR c.name LIKE ? OR r.rel_path LIKE ?)',
+      params: Array(5).fill(`%${tokens[i]}%`),
+    });
+  }
+  return clauses;
+}
+
+// Shared between /search (to list+paginate results) and /photo/:id (to compute
+// prev/next within a search's result set) so the two never drift out of sync.
+// `qClauses` comes from `await parseSearchQuery(q)`.
+function buildSearchWhere({ qClauses = [], medium, camera, film, year, tag, favs, showHidden }) {
   let whereSql = `
     FROM photos p JOIN rolls r ON p.roll_id=r.id JOIN cameras c ON r.camera_id=c.id
     LEFT JOIN photo_tags pt ON pt.photo_id=p.id LEFT JOIN tags t ON t.id=pt.tag_id
@@ -954,21 +1079,37 @@ app.get('/search', (req, res) => {
   `;
   const params = [];
   if (!showHidden) { whereSql += ' AND p.hidden=0'; }
-  if (q)      { whereSql += ' AND (p.notes LIKE ? OR r.film_stock LIKE ? OR r.date_label LIKE ? OR c.name LIKE ?)'; params.push(...Array(4).fill(`%${q}%`)); }
+  for (const cl of qClauses) { whereSql += ` AND ${cl.sql}`; params.push(...cl.params); }
+  if (medium === 'film')    whereSql += " AND c.name LIKE '35mm prints / %'";
+  if (medium === 'digital') whereSql += " AND c.name LIKE 'Digital / %'";
   if (camera) { whereSql += ' AND c.id=?'; params.push(camera); }
   if (film)   { whereSql += ' AND lower(r.film_stock) LIKE ?'; params.push(`%${film.toLowerCase()}%`); }
   if (year)   { whereSql += ' AND r.year=?'; params.push(year); }
   if (tag)    { whereSql += ' AND t.name=?'; params.push(tag); }
   if (favs)   { whereSql += ' AND p.favorite=1'; }
+  return { whereSql, params };
+}
+
+app.get('/search', async (req, res) => {
+  const { q = '', medium = '', camera = '', film = '', year = '', tag = '', favs = '', sort = 'date_desc', page: pageStr = '1' } = req.query;
+  const pageSize = SEARCH_PAGE_SIZES.includes(parseInt(req.query.pageSize)) ? parseInt(req.query.pageSize)
+    : req.query.pageSize === 'all' ? 'all' : 50;
+  const page = Math.max(1, parseInt(pageStr) || 1);
+  const showHidden = res.locals.showHidden;
+  const conn = db();
+
+  const qClauses = await parseSearchQuery(q);
+  const { whereSql, params } = buildSearchWhere({ qClauses, medium, camera, film, year, tag, favs, showHidden });
 
   const totalCount = conn.prepare(`SELECT COUNT(DISTINCT p.id) as n ${whereSql}`).get(...params).n;
   const orderBy = SEARCH_SORTS[sort] || SEARCH_SORTS.date_desc;
+  const limitSql = pageSize === 'all' ? '' : `LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`;
   const sql = `SELECT p.id, p.filename, p.notes, p.favorite, p.hidden,
     r.id as roll_id, r.rel_path, r.date_label, r.film_stock, r.year,
     c.id as camera_id, c.name as camera_name,
     GROUP_CONCAT(t.name, ',') as tag_names
     ${whereSql} GROUP BY p.id ORDER BY ${orderBy}
-    LIMIT ${PAGE_SIZE} OFFSET ${offset}`;
+    ${limitSql}`;
 
   const photos = conn.prepare(sql).all(...params);
   const allCameras = conn.prepare('SELECT * FROM cameras ORDER BY name').all();
@@ -977,7 +1118,7 @@ app.get('/search', (req, res) => {
   const allStocks  = conn.prepare('SELECT DISTINCT film_stock FROM rolls WHERE film_stock IS NOT NULL ORDER BY film_stock').all();
   conn.close();
 
-  res.render('search', { page: 'search', photos, allCameras, allTags, allYears, allStocks, q, camera, film, year, tag, favs, sort, showHidden, totalCount, currentPage: page, pageSize: PAGE_SIZE });
+  res.render('search', { page: 'search', photos, allCameras, allTags, allYears, allStocks, q, medium, camera, film, year, tag, favs, sort, showHidden, totalCount, currentPage: pageSize === 'all' ? 1 : page, pageSize, pageSizes: SEARCH_PAGE_SIZES });
 });
 
 // ── API ───────────────────────────────────────────────────────────────────────
@@ -1011,6 +1152,19 @@ app.post('/api/photo/:id/tags', (req, res) => {
   // hijabi tag auto-hides the photo
   if (names.includes('hijabi')) {
     conn.prepare('UPDATE photos SET hidden=1 WHERE id=?').run(req.params.id);
+  }
+  conn.close();
+  res.json({ ok: true });
+});
+
+// Deletes a tag entirely — removes it from every photo it's on, not just one.
+app.delete('/api/tags/:name', (req, res) => {
+  const name = decodeURIComponent(req.params.name).trim().toLowerCase();
+  const conn = db();
+  const row = conn.prepare('SELECT id FROM tags WHERE name=?').get(name);
+  if (row) {
+    conn.prepare('DELETE FROM photo_tags WHERE tag_id=?').run(row.id);
+    conn.prepare('DELETE FROM tags WHERE id=?').run(row.id);
   }
   conn.close();
   res.json({ ok: true });
@@ -1054,6 +1208,58 @@ app.post('/api/photo/:id/rotate', async (req, res) => {
   try { if (fs.existsSync(dp)) fs.unlinkSync(dp); } catch {}
 
   res.json({ ok: true });
+});
+
+app.post('/api/photo/:id/crop', async (req, res) => {
+  const { x, y, width, height, mode } = req.body;
+  const left = Math.round(x), top = Math.round(y), w = Math.round(width), h = Math.round(height);
+  if (![left, top, w, h].every(Number.isFinite) || w <= 0 || h <= 0) {
+    return res.status(400).json({ error: 'Invalid crop region' });
+  }
+  if (mode !== 'duplicate' && mode !== 'overwrite') {
+    return res.status(400).json({ error: 'Invalid mode' });
+  }
+
+  const conn = db();
+  const row = conn.prepare('SELECT * FROM photos WHERE id=?').get(req.params.id);
+  if (!row) { conn.close(); return res.status(404).json({ error: 'Not found' }); }
+  if (isVideoFile(row.file_path)) { conn.close(); return res.status(400).json({ error: 'Cannot crop video' }); }
+
+  try {
+    if (mode === 'duplicate') {
+      const ext = path.extname(row.file_path);
+      const base = row.file_path.slice(0, -ext.length);
+      let newPath = `${base}_crop${ext}`;
+      for (let n = 1; fs.existsSync(newPath); n++) newPath = `${base}_crop${n}${ext}`;
+
+      await sharp(row.file_path).rotate().extract({ left, top, width: w, height: h }).withMetadata().toFile(newPath);
+
+      const result = conn.prepare('INSERT INTO photos (roll_id, filename, file_path) VALUES (?,?,?)')
+        .run(row.roll_id, path.basename(newPath), newPath);
+      conn.close();
+      return res.json({ ok: true, newPhotoId: result.lastInsertRowid });
+    }
+
+    const tmpPath = row.file_path + '.crop.tmp';
+    try {
+      await sharp(row.file_path).rotate().extract({ left, top, width: w, height: h }).withMetadata().toFile(tmpPath);
+      fs.renameSync(tmpPath, row.file_path);
+    } catch (err) {
+      try { fs.unlinkSync(tmpPath); } catch {}
+      throw err;
+    }
+
+    const tp = thumbFor(row.file_path);
+    const dp = path.join(THUMBS_DIR, 'display', `${row.id}.jpg`);
+    try { if (fs.existsSync(tp)) fs.unlinkSync(tp); } catch {}
+    try { if (fs.existsSync(dp)) fs.unlinkSync(dp); } catch {}
+
+    conn.close();
+    res.json({ ok: true });
+  } catch (err) {
+    conn.close();
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.delete('/api/photo/:id/web-cache', (req, res) => {
@@ -1454,13 +1660,15 @@ function immichPathToWin(p) {
   return p.replace(/^\/photos\//, 'C:\\Users\\aleez\\Desktop\\Photos\\Aleezas Photo Database\\').replace(/\//g, '\\');
 }
 
-async function getImmichPersonPhotos(personId, conn) {
+// Immich's /api/search/metadata treats multiple personIds as an intersection
+// (photos containing *all* of them), which is exactly "search people together".
+async function getImmichPhotosForPeople(personIds, conn) {
   const photos = [];
   let page = 1;
   while (true) {
     const r = await immichFetch('/api/search/metadata', {
       method: 'POST',
-      body: JSON.stringify({ personIds: [personId], size: 200, page }),
+      body: JSON.stringify({ personIds, size: 200, page }),
     });
     if (!r.ok) break;
     const data = await r.json();
@@ -1488,6 +1696,18 @@ async function getImmichPersonPhotos(personId, conn) {
   return photos;
 }
 
+async function getImmichPersonPhotos(personId, conn, medium = '') {
+  const photos = await getImmichPhotosForPeople([personId], conn);
+  return filterByMedium(photos, medium);
+}
+
+// medium: 'film' | 'digital' | '' (all). Based on the camera folder prefix.
+function filterByMedium(photos, medium) {
+  if (medium === 'film')    return photos.filter(p => (p.camera_name || '').startsWith('35mm prints / '));
+  if (medium === 'digital') return photos.filter(p => (p.camera_name || '').startsWith('Digital / '));
+  return photos;
+}
+
 app.get('/people', async (req, res) => {
   try {
     // Fetch all people across pages
@@ -1511,20 +1731,101 @@ app.get('/people', async (req, res) => {
   }
 });
 
+app.get('/people/together', async (req, res) => {
+  const ids = [...new Set((req.query.ids || '').split(',').map(s => s.trim()).filter(Boolean))];
+  if (ids.length < 2) return res.redirect('/people');
+
+  try {
+    const people = await Promise.all(ids.map(async id => {
+      try {
+        const pr = await immichFetch(`/api/people/${id}`);
+        if (pr.ok) { const p = await pr.json(); return { id, name: p.name || null }; }
+      } catch {}
+      return { id, name: null };
+    }));
+
+    const conn = db();
+    const photos = await getImmichPhotosForPeople(ids, conn);
+    conn.close();
+
+    res.render('people-together', { page: 'people', people, photos });
+  } catch (e) {
+    res.status(500).end();
+  }
+});
+
+app.get('/people/removed', async (req, res) => {
+  try {
+    const persons = [];
+    let page = 1;
+    while (true) {
+      const r = await immichFetch(`/api/people?withHidden=true&size=500&page=${page}`);
+      if (!r.ok) break;
+      const data = await r.json();
+      for (const p of (data.people || [])) {
+        if (p.isHidden) persons.push({ id: p.id, name: p.name || null, cover_face_id: p.id });
+      }
+      if (!data.hasNextPage) break;
+      page++;
+    }
+    res.render('people-flagged', {
+      page: 'people', mode: 'removed', persons,
+      title: 'Removed from People',
+      emptyText: 'No one has been removed from the People page.',
+    });
+  } catch (e) {
+    res.status(500).end();
+  }
+});
+
+app.get('/people/hijabi', async (req, res) => {
+  try {
+    const conn = db();
+    const rows = conn.prepare('SELECT immich_id FROM person_settings WHERE is_hijabi=1').all();
+    conn.close();
+
+    const persons = await Promise.all(rows.map(async row => {
+      try {
+        const r = await immichFetch(`/api/people/${row.immich_id}`);
+        if (r.ok) { const p = await r.json(); return { id: row.immich_id, name: p.name || null, cover_face_id: row.immich_id }; }
+      } catch {}
+      return { id: row.immich_id, name: null, cover_face_id: row.immich_id };
+    }));
+
+    res.render('people-flagged', {
+      page: 'people', mode: 'hijabi', persons,
+      title: 'Marked as Hijabi',
+      emptyText: 'No one has been marked as hijabi.',
+    });
+  } catch (e) {
+    res.status(500).end();
+  }
+});
+
+const PERSON_PAGE_SIZES = [50, 100, 200];
+
 app.get('/person/:id', async (req, res) => {
   try {
     const pr = await immichFetch(`/api/people/${req.params.id}`);
     if (!pr.ok) return res.status(404).end();
     const person = await pr.json();
     const conn = db();
-    const photos = await getImmichPersonPhotos(req.params.id, conn);
+    const medium = ['film', 'digital'].includes(req.query.medium) ? req.query.medium : '';
+    const allPhotos = await getImmichPersonPhotos(req.params.id, conn, medium);
     const settings = conn.prepare('SELECT is_hijabi FROM person_settings WHERE immich_id=?').get(req.params.id);
     conn.close();
+
+    const pageSize = PERSON_PAGE_SIZES.includes(parseInt(req.query.pageSize)) ? parseInt(req.query.pageSize)
+      : req.query.pageSize === 'all' ? 'all' : 100;
+    const totalPages = pageSize === 'all' ? 1 : Math.max(1, Math.ceil(allPhotos.length / pageSize));
+    const currentPage = pageSize === 'all' ? 1 : Math.min(totalPages, Math.max(1, parseInt(req.query.page) || 1));
+    const photos = pageSize === 'all' ? allPhotos : allPhotos.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+
     res.render('person', {
       page: 'people',
       person: { id: person.id, name: person.name || null, cover_face_id: person.id, isHidden: !!person.isHidden, immich: true },
-      photos,
-      allHidden: photos.length > 0 && photos.every(p => p.hidden === 1),
+      photos, medium, totalCount: allPhotos.length, currentPage, totalPages, pageSize, pageSizes: PERSON_PAGE_SIZES,
+      allHidden: allPhotos.length > 0 && allPhotos.every(p => p.hidden === 1),
       isHijabi: !!(settings?.is_hijabi),
     });
   } catch (e) {
@@ -1896,7 +2197,252 @@ app.post('/api/duplicates/scan', async (req, res) => {
   });
 });
 
+// ── Accidental-shot finder ───────────────────────────────────────────────────
+// Analyses a small greyscale version of each image for brightness, contrast and
+// sharpness. Everything that trips even the loosest threshold is returned with its
+// raw metrics so the page can tighten/loosen the filters without re-scanning.
+let accScanState = null; // null | { status, scanned, total, items }
+
+async function analyzeShot(filePath) {
+  const W = 256;
+  const { data, info } = await sharp(filePath, { failOn: 'none' })
+    .rotate()
+    .resize(W, W, { fit: 'inside', withoutEnlargement: false })
+    .greyscale()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const w = info.width, h = info.height, n = w * h;
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += data[i];
+  const mean = sum / n;
+  let varSum = 0;
+  for (let i = 0; i < n; i++) { const d = data[i] - mean; varSum += d * d; }
+  const std = Math.sqrt(varSum / n);
+  // variance of the Laplacian = sharpness (low → blurry / motion / lens cap)
+  let lSum = 0, lSq = 0, lN = 0;
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      const l = 4 * data[i] - data[i - 1] - data[i + 1] - data[i - w] - data[i + w];
+      lSum += l; lSq += l * l; lN++;
+    }
+  }
+  const lMean = lSum / lN;
+  const sharpness = lSq / lN - lMean * lMean;
+  return { mean: +mean.toFixed(1), std: +std.toFixed(1), sharp: +sharpness.toFixed(1) };
+}
+
+app.get('/accidental', (req, res) => {
+  res.render('accidental', { page: 'accidental', breadcrumbs: [] });
+});
+
+app.get('/api/accidental/status', (req, res) => {
+  res.json(accScanState || { status: 'idle' });
+});
+
+app.post('/api/accidental/scan', (req, res) => {
+  if (accScanState && accScanState.status === 'scanning') {
+    return res.json({ ok: false, error: 'Scan already running' });
+  }
+  accScanState = { status: 'scanning', scanned: 0, total: 0, items: [] };
+  res.json({ ok: true });
+
+  (async () => {
+    const conn = db();
+    const photos = conn.prepare(
+      `SELECT p.id, p.filename, p.file_path, r.rel_path FROM photos p
+       JOIN rolls r ON p.roll_id=r.id WHERE COALESCE(p.hidden,0)=0 AND COALESCE(r.hidden,0)=0`
+    ).all().filter(p => !isVideoFile(p.file_path));
+    conn.close();
+    accScanState.total = photos.length;
+
+    const items = [];
+    let next = 0;
+    const worker = async () => {
+      while (next < photos.length) {
+        const p = photos[next++];
+        try {
+          const m = await analyzeShot(p.file_path);
+          // loosest thresholds; the page narrows these down
+          if (m.mean < 50 || m.mean > 220 || m.std < 25 || m.sharp < 60) {
+            items.push({ id: p.id, filename: p.filename, rel_path: p.rel_path, ...m });
+          }
+        } catch {}
+        accScanState.scanned++;
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    accScanState = { status: 'done', scanned: photos.length, total: photos.length, items };
+  })().catch(err => { accScanState = { status: 'error', error: err.message }; });
+});
+
 // ─────────────────────────────────────────────────────────────────────────────
 
 const PORT = 5000;
-app.listen(PORT, () => console.log(`Film Archive → http://localhost:${PORT}`));
+// ── albums by year ────────────────────────────────────────────────────────────
+// One page listing every album (film roll or digital album), grouped by year.
+app.get('/albums', (req, res) => {
+  const conn = db();
+  const showHidden = res.locals.showHidden;
+  const medium = ['film', 'digital'].includes(req.query.medium) ? req.query.medium : '';
+  const rolls = conn.prepare(`
+    SELECT r.id, r.rel_path, r.year, r.date_label, r.date_sort, r.film_stock,
+           c.name as camera_name,
+           COUNT(p.id) as photo_count,
+           COALESCE(r.cover_photo_id,
+             (SELECT p2.id FROM photos p2 WHERE p2.roll_id=r.id AND p2.hidden=0 LIMIT 1)) as preview_id
+    FROM rolls r JOIN cameras c ON r.camera_id=c.id
+    LEFT JOIN photos p ON p.roll_id=r.id
+    WHERE (r.hidden=0 OR ? = 1)
+    GROUP BY r.id
+  `).all(showHidden ? 1 : 0).filter(r =>
+    !medium || (medium === 'film' ? r.camera_name.startsWith('35mm prints / ') : r.camera_name.startsWith('Digital / ')));
+  conn.close();
+
+  const byYear = new Map();
+  for (const r of rolls) {
+    const y = r.year || 'Unknown';
+    if (!byYear.has(y)) byYear.set(y, []);
+    byYear.get(y).push(r);
+  }
+  const groups = [...byYear.entries()]
+    .map(([year, list]) => ({
+      year,
+      rolls: list.sort((a, b) => (a.date_sort || '9999').localeCompare(b.date_sort || '9999') || a.rel_path.localeCompare(b.rel_path)),
+    }))
+    .sort((a, b) => a.year === 'Unknown' ? 1 : b.year === 'Unknown' ? -1 : b.year.localeCompare(a.year));
+  res.render('albums', { page: 'albums', groups, medium, total: rolls.length });
+});
+
+// ── find a photo by taking a photo of it ──────────────────────────────────────
+// Each photo gets a small fingerprint (16x16 difference hash + 4x4 colour grid)
+// computed from its thumbnail. A snapshot of a print/screen is fingerprinted the
+// same way (centre-cropped to ignore borders) and the closest photos are returned.
+{ const c = db();
+  c.exec('CREATE TABLE IF NOT EXISTS photo_hashes (photo_id INTEGER PRIMARY KEY, dhash TEXT NOT NULL, color TEXT NOT NULL)');
+  c.close(); }
+
+async function fingerprint(input, cropFrac = 0.85) {
+  const img = sharp(input, { failOn: 'none' }).rotate();
+  const meta = await img.metadata();
+  let w = meta.width, h = meta.height;
+  if (meta.orientation && meta.orientation >= 5) [w, h] = [h, w];
+  const cw = Math.max(1, Math.round(w * cropFrac)), ch = Math.max(1, Math.round(h * cropFrac));
+  const base = () => sharp(input, { failOn: 'none' }).rotate()
+    .extract({ left: Math.floor((w - cw) / 2), top: Math.floor((h - ch) / 2), width: cw, height: ch });
+  const gray = await base().greyscale().resize(17, 16, { fit: 'fill' }).raw().toBuffer();
+  const bits = Buffer.alloc(32);
+  let k = 0;
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++, k++)
+    if (gray[y * 17 + x] > gray[y * 17 + x + 1]) bits[k >> 3] |= 1 << (k & 7);
+  const col = await base().removeAlpha().resize(4, 4, { fit: 'fill' }).raw().toBuffer();
+  return { dhash: bits, color: col };
+}
+
+let matchIndex = null; // { ids: Int32Array, hashes: Buffer, colors: Buffer }
+const indexJob = { running: false, done: 0, total: 0, failed: 0 };
+const POP = new Uint8Array(256).map((_, i) => { let n = 0; for (let v = i; v; v >>= 1) n += v & 1; return n; });
+
+function loadMatchIndex() {
+  const c = db();
+  const rows = c.prepare('SELECT photo_id, dhash, color FROM photo_hashes').all();
+  c.close();
+  const ids = new Int32Array(rows.length), hashes = Buffer.alloc(rows.length * 32), colors = Buffer.alloc(rows.length * 48);
+  rows.forEach((r, i) => { ids[i] = r.photo_id; Buffer.from(r.dhash, 'hex').copy(hashes, i * 32); Buffer.from(r.color, 'hex').copy(colors, i * 48); });
+  matchIndex = { ids, hashes, colors };
+}
+
+async function buildMatchIndex() {
+  if (indexJob.running) return;
+  Object.assign(indexJob, { running: true, done: 0, total: 0, failed: 0 });
+  try {
+    const c = db();
+    const todo = c.prepare(`SELECT p.id, p.file_path FROM photos p
+      WHERE p.id NOT IN (SELECT photo_id FROM photo_hashes)`).all().filter(p => !isVideoFile(p.file_path));
+    const ins = c.prepare('INSERT OR REPLACE INTO photo_hashes (photo_id, dhash, color) VALUES (?,?,?)');
+    indexJob.total = todo.length;
+    let next = 0;
+    const worker = async () => {
+      while (next < todo.length) {
+        const p = todo[next++];
+        try {
+          const tp = thumbFor(p.file_path);
+          const src = fs.existsSync(tp) ? tp : p.file_path;
+          if (!fs.existsSync(src)) throw new Error('missing');
+          const f = await fingerprint(src);
+          ins.run(p.id, f.dhash.toString('hex'), f.color.toString('hex'));
+        } catch { indexJob.failed++; }
+        indexJob.done++;
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    c.close();
+  } catch (e) { console.error('[match index]', e.message); }
+  indexJob.running = false;
+  loadMatchIndex();
+}
+
+app.get('/match', (req, res) => {
+  const c = db();
+  const indexed = c.prepare('SELECT COUNT(*) n FROM photo_hashes').get().n;
+  const total = c.prepare('SELECT COUNT(*) n FROM photos').get().n;
+  c.close();
+  res.render('match', { page: 'match', indexed, total });
+});
+
+app.post('/api/match/index', (req, res) => { buildMatchIndex(); res.json({ ok: true }); });
+app.get('/api/match/status', (req, res) => {
+  const c = db();
+  const indexed = c.prepare('SELECT COUNT(*) n FROM photo_hashes').get().n;
+  c.close();
+  res.json({ ...indexJob, indexed });
+});
+
+app.post('/api/match', express.raw({ type: () => true, limit: '40mb' }), async (req, res) => {
+  try {
+    if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: 'No image received' });
+    if (!matchIndex) loadMatchIndex();
+    if (!matchIndex.ids.length) return res.json({ error: 'Index is empty — build it first.', results: [] });
+    // A snapshot has unknown borders/background, so try several centre crops and
+    // keep each photo's best score.
+    // Also try the snapshot turned 90/180/270° (the print may be landscape while the phone is upright).
+    const norm = await sharp(req.body, { failOn: 'none' }).rotate().resize(1200, 1200, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 90 }).toBuffer();
+    const turned = await Promise.all([0, 90, 180, 270].map(a => a ? sharp(norm).rotate(a).toBuffer() : norm));
+    const qs = (await Promise.all(turned.flatMap(buf => [0.9, 0.8, 0.7, 0.6, 0.5].map(f => fingerprint(buf, f)))));
+    const n = matchIndex.ids.length;
+    const best = new Float64Array(n).fill(9);
+    for (const q of qs) {
+      for (let i = 0; i < n; i++) {
+        let hd = 0;
+        for (let b = 0; b < 32; b++) hd += POP[q.dhash[b] ^ matchIndex.hashes[i * 32 + b]];
+        let cd = 0;
+        for (let b = 0; b < 48; b++) cd += Math.abs(q.color[b] - matchIndex.colors[i * 48 + b]);
+        const sc = hd / 256 + (cd / (48 * 255)) * 0.6;
+        if (sc < best[i]) best[i] = sc;
+      }
+    }
+    const scored = Array.from(best, (sc, i) => [sc, i]);
+    scored.sort((a, b) => a[0] - b[0]);
+    const top = scored.slice(0, 12).map(([sc, i]) => [1 - sc * 1.6, i]);
+    const showHidden = res.locals.showHidden;
+    const c = db();
+    const get = c.prepare(`SELECT p.id, p.filename, p.hidden, r.id as roll_id, r.rel_path, r.date_label, r.year,
+        r.film_stock, cm.name as camera_name
+      FROM photos p JOIN rolls r ON r.id=p.roll_id JOIN cameras cm ON cm.id=r.camera_id WHERE p.id=?`);
+    const results = [];
+    for (const [score, i] of top) {
+      const row = get.get(matchIndex.ids[i]);
+      if (row && (showHidden || !row.hidden)) results.push({ ...row, score: Math.max(0, Math.round(score * 100)) });
+    }
+    c.close();
+    res.json({ results });
+  } catch (e) {
+    res.status(500).json({ error: 'Could not read that image: ' + e.message });
+  }
+});
+
+app.listen(PORT, () => {
+  console.log(`Film Archive → http://localhost:${PORT}`);
+  // Keep the find-by-photo index complete in the background (resumable, skips already-indexed photos).
+  setTimeout(() => buildMatchIndex(), 5000);
+});

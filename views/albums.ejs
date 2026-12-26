@@ -1,0 +1,39 @@
+<%- include('partials/header', { title: 'Albums by Year', page, breadcrumbs: [], favs: false }) %>
+
+<div class="page-header">
+  <h1>Albums by Year</h1>
+  <p class="subtitle"><%= total %> albums</p>
+</div>
+
+<div class="tab-bar">
+  <a class="tab-btn <%= !medium ? 'active' : '' %>" href="/albums">All</a>
+  <a class="tab-btn <%= medium === 'film' ? 'active' : '' %>" href="/albums?medium=film">Film</a>
+  <a class="tab-btn <%= medium === 'digital' ? 'active' : '' %>" href="/albums?medium=digital">Digital</a>
+  <span style="margin-left:auto;display:inline-flex;gap:6px;flex-wrap:wrap">
+    <% for (const g of groups) { %><a class="tab-btn" href="#y<%= g.year %>"><%= g.year %></a><% } %>
+  </span>
+</div>
+
+<% for (const g of groups) { %>
+<h2 id="y<%= g.year %>" style="margin:28px 0 12px"><%= g.year %> <span class="subtitle" style="font-size:.6em">— <%= g.rolls.length %> albums</span></h2>
+<div class="roll-grid">
+  <% for (const r of g.rolls) { %>
+  <a class="roll-card" href="/roll/<%= r.id %>">
+    <% if (r.preview_id) { %>
+    <div class="roll-thumb"><img src="/thumb/<%= r.preview_id %>" alt="" loading="lazy"></div>
+    <% } else { %>
+    <div class="roll-thumb roll-thumb--empty"></div>
+    <% } %>
+    <div class="roll-info">
+      <div class="roll-path"><%= r.rel_path.split(/[\\/]/).pop() %></div>
+      <div class="roll-camera-tag"><%= r.camera_name.replace(/^35mm prints \/ |^Digital \/ /, '') %></div>
+      <% if (r.date_label) { %><div class="roll-count"><%= r.date_label %></div><% } %>
+      <% if (r.film_stock) { %><div class="roll-film"><%= r.film_stock %></div><% } %>
+      <div class="roll-count"><%= r.photo_count %> photos</div>
+    </div>
+  </a>
+  <% } %>
+</div>
+<% } %>
+
+<%- include('partials/footer') %>

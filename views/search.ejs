@@ -13,8 +13,13 @@
 <!-- Keyword search -->
 <div id="panel-keyword">
   <form class="search-form" method="get">
-    <input class="search-input" type="text" name="q" value="<%= q %>" placeholder="Search notes, camera, film stock…">
+    <input class="search-input" type="text" name="q" value="<%= q %>" placeholder="Try: Aleeza film October 2025 — names, film/digital, months, years, notes…">
     <div class="filter-row">
+      <select name="medium">
+        <option value="">Film + digital</option>
+        <option value="film" <%= medium === 'film' ? 'selected' : '' %>>Film only</option>
+        <option value="digital" <%= medium === 'digital' ? 'selected' : '' %>>Digital only</option>
+      </select>
       <select name="camera">
         <option value="">All cameras</option>
         <% for (const c of allCameras) { %>
@@ -33,17 +38,26 @@
         <option value="<%= y.year %>" <%= year === y.year ? 'selected' : '' %>><%= y.year %></option>
         <% } %>
       </select>
-      <select name="tag">
-        <option value="">All tags</option>
-        <% for (const t of allTags) { %>
-        <option value="<%= t.name %>" <%= tag === t.name ? 'selected' : '' %>><%= t.name %></option>
-        <% } %>
-      </select>
+      <span style="display:inline-flex;gap:4px;align-items:center">
+        <select name="tag" id="tag-select">
+          <option value="">All tags</option>
+          <% for (const t of allTags) { %>
+          <option value="<%= t.name %>" <%= tag === t.name ? 'selected' : '' %>><%= t.name %></option>
+          <% } %>
+        </select>
+        <button type="button" class="btn-ghost" id="delete-tag-btn" onclick="deleteTag()" title="Delete this tag entirely" disabled>&#128465;</button>
+      </span>
       <select name="sort" onchange="this.form.submit()">
         <option value="date_desc" <%= sort === 'date_desc' ? 'selected' : '' %>>Date (newest first)</option>
         <option value="date_asc"  <%= sort === 'date_asc'  ? 'selected' : '' %>>Date (oldest first)</option>
         <option value="name_asc"  <%= sort === 'name_asc'  ? 'selected' : '' %>>Name (A-Z)</option>
         <option value="name_desc" <%= sort === 'name_desc' ? 'selected' : '' %>>Name (Z-A)</option>
+      </select>
+      <select name="pageSize" onchange="this.form.submit()">
+        <% for (const n of pageSizes) { %>
+        <option value="<%= n %>" <%= String(pageSize) === String(n) ? 'selected' : '' %>>Show <%= n %></option>
+        <% } %>
+        <option value="all" <%= pageSize === 'all' ? 'selected' : '' %>>Show all</option>
       </select>
       <label class="fav-check">
         <input type="checkbox" name="favs" value="1" <%= favs ? 'checked' : '' %>> Favorites only
@@ -55,10 +69,11 @@
 
   <% if (photos.length) { %>
   <%
-    const totalPages = Math.ceil(totalCount / pageSize);
-    const qs = new URLSearchParams({ q, camera, film, year, tag, sort, favs: favs||'' });
+    const totalPages = pageSize === 'all' ? 1 : Math.max(1, Math.ceil(totalCount / pageSize));
+    const qs = new URLSearchParams({ q, medium, camera, film, year, tag, sort, pageSize, favs: favs||'' });
     qs.delete('page');
     const baseQs = qs.toString();
+    const photoCtx = new URLSearchParams({ from: 'search', q, medium, camera, film, year, tag, sort, pageSize, favs: favs||'', page: currentPage }).toString();
   %>
   <p class="result-count">
     <%= totalCount.toLocaleString() %> photo<%= totalCount !== 1 ? 's' : '' %>
@@ -66,7 +81,7 @@
   </p>
   <div class="photo-grid">
     <% for (const p of photos) { %>
-    <a class="photo-thumb-wrap <%= p.favorite ? 'is-favorite' : '' %>" href="/photo/<%= p.id %>">
+    <a class="photo-thumb-wrap <%= p.favorite ? 'is-favorite' : '' %>" href="/photo/<%= p.id %>?<%= photoCtx %>">
       <img src="/thumb/<%= p.id %>" alt="<%= p.filename %>" loading="lazy">
       <div class="thumb-overlay">
         <span><%= p.camera_name.replace(/^35mm prints \/ |^Digital \/ /,'') %></span>
@@ -81,13 +96,19 @@
     <% if (currentPage > 1) { %>
     <a class="page-btn" href="/search?<%= baseQs %>&page=<%= currentPage - 1 %>">← Prev</a>
     <% } %>
-    <span class="page-info"><%= currentPage %> / <%= totalPages %></span>
+    <% for (const n of pageWindow(currentPage, totalPages)) { %>
+      <% if (n === '…') { %>
+      <span class="page-ellipsis">…</span>
+      <% } else { %>
+      <a class="page-num <%= n === currentPage ? 'page-num--active' : '' %>" href="/search?<%= baseQs %>&page=<%= n %>"><%= n %></a>
+      <% } %>
+    <% } %>
     <% if (currentPage < totalPages) { %>
     <a class="page-btn" href="/search?<%= baseQs %>&page=<%= currentPage + 1 %>">Next →</a>
     <% } %>
   </div>
   <% } %>
-  <% } else if (q || camera || film || year || tag || favs) { %>
+  <% } else if (q || medium || camera || film || year || tag || favs) { %>
   <p class="no-results">No photos found.</p>
   <% } %>
 </div>
@@ -139,6 +160,21 @@
 </div>
 
 <script>
+const tagSelect = document.getElementById('tag-select');
+const deleteTagBtn = document.getElementById('delete-tag-btn');
+if (tagSelect) {
+  deleteTagBtn.disabled = !tagSelect.value;
+  tagSelect.addEventListener('change', () => { deleteTagBtn.disabled = !tagSelect.value; });
+}
+
+async function deleteTag() {
+  const name = tagSelect.value;
+  if (!name) return;
+  if (!confirm(`Delete the tag "${name}" entirely?\n\nIt will be removed from every photo that has it. This cannot be undone.`)) return;
+  await fetch(`/api/tags/${encodeURIComponent(name)}`, { method: 'DELETE' });
+  location.href = '/search';
+}
+
 const TABS = ['keyword', 'albums', 'visual'];
 function switchTab(tab) {
   for (const t of TABS) {
